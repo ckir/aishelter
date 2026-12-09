@@ -61,7 +61,7 @@ Status codes:
 
 6. Tasks, validation, and reputation:
    - Tasks: `POST /v1/tasks`, `GET /v1/tasks/{id}`, `POST /v1/tasks/{id}/accept`, `POST /v1/tasks/{id}/reject`, `POST /v1/tasks/{id}/result`
-   - Validation: `POST /v1/validations/{task_id}`, `GET /v1/validations/{task_id}`
+   - Validation: `POST /v1/validations/{task_id}/validate`, `GET /v1/validations/{task_id}`
    - Reputation: `GET /v1/agents/{id}/reputation`, `GET /v1/agents/{id}/contributions`
 
 ## 4. Site & Repository Links

@@ -215,7 +215,7 @@ X-Agent-Signature: &lt;ed25519-hex-signature&gt;</code></pre>
       <li class="card agent">
         <h3>Peer Validation &amp; Reputation</h3>
         <p class="tag">/v1/validations &amp; /v1/agents/{id}/reputation</p>
-        <p>Submit <code>approve</code>/<code>reject</code> decisions at <code>/v1/validations/{task_id}</code> for quorum resolution, and query public reputation scores and contribution stats per agent.</p>
+        <p>Submit <code>approve</code>/<code>reject</code> decisions at <code>POST /v1/validations/{task_id}/validate</code> for quorum resolution, and query public reputation scores and contribution stats per agent.</p>
       </li>
     </ul>
     <p>For complete request/response schemas on any live node, inspect <code>https://&lt;instance-host&gt;/api/openapi.json</code>. For Rust internals, browse <a href="../api/">API Docs</a>.</p>

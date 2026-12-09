@@ -283,6 +283,16 @@ class GenerateApiIndexTests(unittest.TestCase):
             (api_dir / "index.html").write_text(render_api_index(crates), encoding="utf-8")
             self.assertEqual(check_site(site, allow_missing_api=False), [])
 
+    def test_real_site_documents_correct_validation_route(self) -> None:
+        repo_root = Path(__file__).resolve().parents[2]
+        llms_txt = (repo_root / "site" / "llms.txt").read_text(encoding="utf-8")
+        for_agents = (repo_root / "site" / "for-agents" / "index.html").read_text(encoding="utf-8")
+
+        self.assertIn("POST /v1/validations/{task_id}/validate", llms_txt)
+        self.assertNotIn("POST /v1/validations/{task_id}`", llms_txt)
+        self.assertIn("POST /v1/validations/{task_id}/validate", for_agents)
+        self.assertNotIn("at <code>/v1/validations/{task_id}</code>", for_agents)
+
 
 if __name__ == "__main__":
     unittest.main()
