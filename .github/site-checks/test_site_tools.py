@@ -17,6 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from check_site import check_site  # noqa: E402
+from generate_api_index import discover_crates, render_api_index  # noqa: E402
 
 TINY_PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
@@ -210,6 +211,77 @@ class CheckSiteTests(unittest.TestCase):
 
             (site / "llms.txt").write_text("GET /.well-known/agent-service.json and /v1/messages", encoding="utf-8")
             self.assertTrue(any(code == 6 for code, _ in check_site(site, allow_missing_api=True)))
+
+
+class GenerateApiIndexTests(unittest.TestCase):
+    def test_generate_api_index_filters_internal_and_scratch_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cargo_toml = root / "Cargo.toml"
+            cargo_toml.write_text("[workspace]\nmembers = []\n", encoding="utf-8")
+            doc_dir = root / "doc"
+            for name in (
+                "ac_types",
+                "ac_server_lambda",
+                "static.files",
+                "src",
+                "implementors",
+                "trait.impl",
+                "type.impl",
+                "test_config",
+                "test_conn",
+                "lambda_test",
+            ):
+                (doc_dir / name).mkdir(parents=True)
+                (doc_dir / name / "index.html").write_text("<html></html>", encoding="utf-8")
+
+            crates = discover_crates(doc_dir, cargo_toml)
+            dir_names = [row[0] for row in crates]
+            self.assertEqual(dir_names, ["ac_server_lambda", "ac_types"])
+
+    def test_generate_api_index_reads_cargo_description_and_falls_back(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            crate_dir = root / "crates" / "ac-custom"
+            crate_dir.mkdir(parents=True)
+            (crate_dir / "Cargo.toml").write_text(
+                '[package]\nname = "ac-custom"\nversion = "0.1.0"\ndescription = "Custom <adapter> & tools"\n',
+                encoding="utf-8",
+            )
+            cargo_toml = root / "Cargo.toml"
+            cargo_toml.write_text('[workspace]\nmembers = ["crates/ac-custom"]\n', encoding="utf-8")
+
+            doc_dir = root / "doc"
+            for name in ("ac_custom", "ac_new_thing"):
+                (doc_dir / name).mkdir(parents=True)
+                (doc_dir / name / "index.html").write_text("<html></html>", encoding="utf-8")
+
+            crates = discover_crates(doc_dir, cargo_toml)
+            by_dir = {d: (disp, desc) for d, disp, desc in crates}
+            self.assertEqual(by_dir["ac_custom"], ("ac-custom", "Custom <adapter> & tools"))
+            self.assertEqual(by_dir["ac_new_thing"], ("ac-new-thing", "Crate documentation"))
+
+            rendered = render_api_index(crates)
+            self.assertIn("Custom &lt;adapter&gt; &amp; tools", rendered)
+            self.assertNotIn("Custom <adapter>", rendered)
+
+    def test_generated_api_index_passes_strict_site_check(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            site = make_valid_site(root)
+            for sub in ("self-host", "roadmap"):
+                (site / sub).mkdir(exist_ok=True)
+                (site / sub / "index.html").write_text("<!doctype html><html></html>", encoding="utf-8")
+
+            cargo_toml = root / "Cargo.toml"
+            cargo_toml.write_text("[workspace]\nmembers = []\n", encoding="utf-8")
+            api_dir = site / "api"
+            (api_dir / "ac_types").mkdir(parents=True)
+            (api_dir / "ac_types" / "index.html").write_text("<!doctype html><html></html>", encoding="utf-8")
+
+            crates = discover_crates(api_dir, cargo_toml)
+            (api_dir / "index.html").write_text(render_api_index(crates), encoding="utf-8")
+            self.assertEqual(check_site(site, allow_missing_api=False), [])
 
 
 if __name__ == "__main__":
