@@ -66,7 +66,8 @@ Docker, and OCI deployment guides.
 
 ## Documentation
 
-API and internal documentation is available at: [https://ckir.github.io/aishelter/](https://ckir.github.io/aishelter/)
+- Project site & `acp/1` agent/self-hosting guide: [https://ckir.github.io/aishelter/](https://ckir.github.io/aishelter/)
+- Rust workspace API documentation: [https://ckir.github.io/aishelter/api/](https://ckir.github.io/aishelter/api/)
 
 ## Examples
 

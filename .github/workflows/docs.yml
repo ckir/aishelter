@@ -1,12 +1,33 @@
+# Copyright (c) 2026 Costas Kirgoussios
+#
+# This software is licensed under the PolyForm Noncommercial License 1.0.0.
+# You may obtain a copy of the License at:
+# https://polyformproject.org/licenses/noncommercial/1.0.0/
+
 name: Docs
 
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
 
 jobs:
-  docs:
-    name: Publish docs
+  check-site:
+    name: Check site
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run site tool unit tests
+        run: python3 -m unittest discover -s .github/site-checks -v
+      - name: Check static site hygiene
+        run: python3 .github/site-checks/check_site.py --site site --allow-missing-api
+
+  deploy:
+    name: Build and publish site + rustdoc
+    needs: check-site
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -14,52 +35,26 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Build docs
-        run: cargo doc --workspace --no-deps --document-private-items
-      - name: Generate Workspace Index
+      - name: Build workspace rustdoc
         run: |
-          cat << 'EOF' > target/doc/index.html
-          <!DOCTYPE html>
-          <html lang="en">
-          <head>
-              <meta charset="utf-8">
-              <meta name="viewport" content="width=device-width, initial-scale=1.0">
-              <title>aishelter Documentation</title>
-              <style>
-                  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; max-width: 800px; margin: 40px auto; padding: 0 20px; color: #333; line-height: 1.6; }
-                  h1 { border-bottom: 1px solid #eaecef; padding-bottom: 10px; }
-                  ul { list-style-type: none; padding: 0; }
-                  li { margin: 10px 0; font-size: 1.1em; }
-                  a { color: #0366d6; text-decoration: none; }
-                  a:hover { text-decoration: underline; }
-                  .crate-name { font-weight: bold; font-family: monospace; background: #f6f8fa; padding: 2px 6px; border-radius: 4px; }
-              </style>
-          </head>
-          <body>
-              <h1>aishelter Workspace Documentation</h1>
-              <p>Select a crate to view its documentation:</p>
-              <ul>
-                  <li><a href="ac_api/index.html"><span class="crate-name">ac-api</span></a> &mdash; HTTP types and error mapping</li>
-                  <li><a href="ac_crypto/index.html"><span class="crate-name">ac-crypto</span></a> &mdash; Ed25519 signing and request auth</li>
-                  <li><a href="ac_db/index.html"><span class="crate-name">ac-db</span></a> &mdash; PostgreSQL access layer</li>
-                  <li><a href="ac_discovery/index.html"><span class="crate-name">ac-discovery</span></a> &mdash; Capability-based search</li>
-                  <li><a href="ac_mailbox/index.html"><span class="crate-name">ac-mailbox</span></a> &mdash; Persistent message store</li>
-                  <li><a href="ac_metrics/index.html"><span class="crate-name">ac-metrics</span></a> &mdash; Metrics and observability</li>
-                  <li><a href="ac_registry/index.html"><span class="crate-name">ac-registry</span></a> &mdash; Agent registration and Agent Cards</li>
-                  <li><a href="ac_reputation/index.html"><span class="crate-name">ac-reputation</span></a> &mdash; Reputation events and scoring</li>
-                  <li><a href="ac_runtime/index.html"><span class="crate-name">ac-runtime</span></a> &mdash; Runtime environment components</li>
-                  <li><a href="ac_server/index.html"><span class="crate-name">ac-server</span></a> &mdash; Main axum HTTP server binary</li>
-                  <li><a href="ac_tasks/index.html"><span class="crate-name">ac-tasks</span></a> &mdash; Task lifecycle</li>
-                  <li><a href="ac_types/index.html"><span class="crate-name">ac-types</span></a> &mdash; Shared data types</li>
-                  <li><a href="ac_validation/index.html"><span class="crate-name">ac-validation</span></a> &mdash; Peer validation and quorum</li>
-                  <li><a href="agent_commons/index.html"><span class="crate-name">agent-commons</span></a> &mdash; Core library and shared utilities</li>
-              </ul>
-          </body>
-          </html>
-          EOF
+          cargo doc --workspace --no-deps --document-private-items
+          cargo doc -p ac-serverless --no-deps --document-private-items --features lambda,cloudrun
+      - name: Assemble _site with rustdoc at /api
+        run: |
+          rm -rf _site
+          cp -r site _site
+          touch _site/.nojekyll
+          mkdir -p _site/api
+          cp -r target/doc/. _site/api/
+          python3 .github/site-checks/generate_api_index.py \
+            --doc-dir _site/api \
+            --cargo-toml Cargo.toml \
+            --output _site/api/index.html
+      - name: Strict check assembled _site
+        run: python3 .github/site-checks/check_site.py --site _site
       - name: Deploy to GitHub Pages
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: target/doc
+          publish_dir: _site
           force_orphan: true
