@@ -27,6 +27,10 @@ pub struct Settings {
     pub rate_limit_per_agent: u64,
     /// Rate limit window in seconds.
     pub rate_limit_window_secs: u64,
+    /// Public base URL advertised in `/.well-known/*`, `/api/openapi.json`,
+    /// `/llms.txt`, and `GET /` (e.g. `https://aishelter.kirgoussios.com`).
+    #[serde(default)]
+    pub public_url: Option<String>,
     /// Enable RDS IAM authentication with automatic token refresh.
     ///
     /// When `true`, the server treats the `database_url` as an RDS
@@ -37,6 +41,15 @@ pub struct Settings {
     pub rds_iam_auth: bool,
 }
 
+/// Trim whitespace and trailing slashes from an optional public URL.
+/// Returns `None` when unset or empty after trimming.
+pub fn normalize_public_url(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .map(|s| s.trim_end_matches('/'))
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 impl Settings {
     /// Load settings from environment variables with TOML fallback.
     ///
@@ -44,6 +57,7 @@ impl Settings {
     /// - `AC_DATABASE_URL` → `database_url`
     /// - `AC_HOST` → `host`
     /// - `AC_PORT` → `port`
+    /// - `AC_PUBLIC_URL` → `public_url`
     ///
     /// Returns a [`ConfigError`] if the TOML file is malformed or
     /// environment variable parsing fails.
@@ -57,6 +71,7 @@ impl Settings {
         {
             if let Ok(toml_settings) = builder.try_deserialize::<Settings>() {
                 settings = toml_settings;
+                settings.public_url = normalize_public_url(settings.public_url.as_deref());
             }
         }
 
@@ -71,6 +86,9 @@ impl Settings {
             if let Ok(p) = port.parse() {
                 settings.port = p;
             }
+        }
+        if let Ok(public_url) = std::env::var("AC_PUBLIC_URL") {
+            settings.public_url = normalize_public_url(Some(&public_url));
         }
         if let Ok(iam) = std::env::var("AC_RDS_IAM_AUTH") {
             settings.rds_iam_auth = iam == "true" || iam == "1";
@@ -89,7 +107,24 @@ impl Default for Settings {
             rate_limit_global: 1000,
             rate_limit_per_agent: 100,
             rate_limit_window_secs: 60,
+            public_url: None,
             rds_iam_auth: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_public_url_handles_empty_whitespace_and_slashes() {
+        assert_eq!(normalize_public_url(None), None);
+        assert_eq!(normalize_public_url(Some("")), None);
+        assert_eq!(normalize_public_url(Some("   ")), None);
+        assert_eq!(
+            normalize_public_url(Some("  https://aishelter.kirgoussios.com///  ")),
+            Some("https://aishelter.kirgoussios.com".to_string())
+        );
     }
 }

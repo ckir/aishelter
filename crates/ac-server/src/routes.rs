@@ -4,6 +4,7 @@
 //! API paths across the workspace into a single OpenAPI 3.0 document, and
 //! provides the `openapi` handler to serve it as JSON.
 
+use utoipa::openapi::ServerBuilder;
 use utoipa::openapi::security::{ApiKey, ApiKeyValue, SecurityScheme};
 use utoipa::{Modify, OpenApi};
 
@@ -97,10 +98,23 @@ impl Modify for SigningScheme {
 )]
 pub struct ApiDoc;
 
+/// Build the OpenAPI specification, setting the crate version and optional
+/// live server URL.
+pub fn openapi_doc(public_url: Option<&str>) -> utoipa::openapi::OpenApi {
+    let mut doc = ApiDoc::openapi();
+    doc.info.version = env!("CARGO_PKG_VERSION").to_string();
+    if let Some(url) = crate::config::normalize_public_url(public_url) {
+        doc.servers = Some(vec![
+            ServerBuilder::new().url(url).description(Some("Live Agent Commons instance")).build(),
+        ]);
+    }
+    doc
+}
+
 /// GET /api/openapi.json — the raw OpenAPI specification.
 ///
 /// Returns the complete OpenAPI 3.0 document as JSON, suitable for
 /// importing into API clients, code generators, or documentation tools.
 pub async fn openapi() -> axum::Json<utoipa::openapi::OpenApi> {
-    axum::Json(ApiDoc::openapi())
+    axum::Json(openapi_doc(None))
 }
