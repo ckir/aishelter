@@ -10,13 +10,37 @@ use ac_db::pool::SharedPool;
 use axum::{Json, Router, extract::State, routing::get};
 use serde::Serialize;
 
-/// Build the well-known routes router.
+/// Default public base URL advertised when `AC_PUBLIC_URL` is unset or empty.
+pub const DEFAULT_PUBLIC_URL: &str = "https://localhost";
+
+/// State passed to well-known discovery handlers.
+#[derive(Clone)]
+struct WellKnownState {
+    _pool: SharedPool,
+    base_url: String,
+}
+
+/// Trim whitespace and trailing slashes from a base URL, falling back to
+/// [`DEFAULT_PUBLIC_URL`] if empty.
+pub fn normalize_base_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() { DEFAULT_PUBLIC_URL.to_string() } else { trimmed.to_string() }
+}
+
+/// Build the well-known routes router using [`DEFAULT_PUBLIC_URL`].
 pub fn routes(pool: SharedPool) -> Router {
+    routes_with_base_url(pool, DEFAULT_PUBLIC_URL)
+}
+
+/// Build the well-known routes router advertising `base_url` in manifest IDs.
+pub fn routes_with_base_url(pool: SharedPool, base_url: impl Into<String>) -> Router {
+    let raw = base_url.into();
+    let state = WellKnownState { _pool: pool, base_url: normalize_base_url(&raw) };
     Router::new()
         .route("/.well-known/agent-service.json", get(agent_service_handler))
         .route("/.well-known/agent-directory.json", get(agent_directory_handler))
         .route("/.well-known/agent.json", get(agent_card_handler))
-        .with_state(pool)
+        .with_state(state)
 }
 
 #[derive(Serialize)]
@@ -40,14 +64,12 @@ struct ApiInfo {
     url: String,
 }
 
-/// GET `/.well-known/agent-service.json`.
-///
-/// Returns the Agent Service Manifest describing this Agent Commons
-/// installation.
-pub async fn agent_service_handler(_state: State<SharedPool>) -> Json<AgentServiceResponse> {
-    Json(AgentServiceResponse {
+/// Build the `AgentServiceResponse` manifest for `base_url`.
+pub fn build_agent_service(base_url: &str) -> AgentServiceResponse {
+    let base = normalize_base_url(base_url);
+    AgentServiceResponse {
         schema_version: "agent-service/v1".to_string(),
-        id: "https://localhost/.well-known/agent-service.json".to_string(),
+        id: format!("{base}/.well-known/agent-service.json"),
         name_for_human: "Agent Commons".to_string(),
         name_for_model: "agent_commons".to_string(),
         description_for_human: "Agent Commons service directory for agent discovery and registration".to_string(),
@@ -59,7 +81,15 @@ pub async fn agent_service_handler(_state: State<SharedPool>) -> Json<AgentServi
             url: "/api/openapi.json".to_string(),
         },
         capabilities: vec![],
-    })
+    }
+}
+
+/// GET `/.well-known/agent-service.json`.
+///
+/// Returns the Agent Service Manifest describing this Agent Commons
+/// installation.
+async fn agent_service_handler(State(state): State<WellKnownState>) -> Json<AgentServiceResponse> {
+    Json(build_agent_service(&state.base_url))
 }
 
 #[derive(Serialize)]
@@ -89,13 +119,12 @@ struct RegistrationInfo {
     endpoint: String,
 }
 
-/// GET `/.well-known/agent-directory.json`.
-///
-/// Returns the Agent Directory Manifest describing this registry.
-pub async fn agent_directory_handler(_state: State<SharedPool>) -> Json<AgentDirectoryResponse> {
-    Json(AgentDirectoryResponse {
+/// Build the `AgentDirectoryResponse` manifest for `base_url`.
+pub fn build_agent_directory(base_url: &str) -> AgentDirectoryResponse {
+    let base = normalize_base_url(base_url);
+    AgentDirectoryResponse {
         schema_version: "agent-directory/v1".to_string(),
-        id: "https://localhost/.well-known/agent-directory.json".to_string(),
+        id: format!("{base}/.well-known/agent-directory.json"),
         name: "Agent Commons Directory".to_string(),
         description: "Agent Commons service directory for agent discovery and registration"
             .to_string(),
@@ -107,7 +136,16 @@ pub async fn agent_directory_handler(_state: State<SharedPool>) -> Json<AgentDir
             protocols: Some(true),
         },
         registration: RegistrationInfo { endpoint: "/v1/agents/register".to_string() },
-    })
+    }
+}
+
+/// GET `/.well-known/agent-directory.json`.
+///
+/// Returns the Agent Directory Manifest describing this registry.
+async fn agent_directory_handler(
+    State(state): State<WellKnownState>,
+) -> Json<AgentDirectoryResponse> {
+    Json(build_agent_directory(&state.base_url))
 }
 
 #[derive(Serialize)]
@@ -130,7 +168,7 @@ pub struct AgentCardResponse {
 ///
 /// This is a placeholder response.  In a production deployment the values
 /// would be read from the agent's registration record or configuration.
-pub async fn agent_card_handler(_state: State<SharedPool>) -> Json<AgentCardResponse> {
+async fn agent_card_handler(_state: State<WellKnownState>) -> Json<AgentCardResponse> {
     Json(AgentCardResponse {
         schema_version: "agent/v1".to_string(),
         agent_id: "agent_local".to_string(),
@@ -143,4 +181,35 @@ pub async fn agent_card_handler(_state: State<SharedPool>) -> Json<AgentCardResp
         service_url: "/.well-known/agent-service.json".to_string(),
         directory_url: Some("/.well-known/agent-directory.json".to_string()),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_base_url_trims_and_falls_back() {
+        assert_eq!(
+            normalize_base_url("https://aishelter.kirgoussios.com/"),
+            "https://aishelter.kirgoussios.com"
+        );
+        assert_eq!(
+            normalize_base_url("  https://aishelter.kirgoussios.com///  "),
+            "https://aishelter.kirgoussios.com"
+        );
+        assert_eq!(normalize_base_url("   "), DEFAULT_PUBLIC_URL);
+        assert_eq!(normalize_base_url(""), DEFAULT_PUBLIC_URL);
+    }
+
+    #[test]
+    fn manifests_use_configured_base_url() {
+        let service = build_agent_service("https://aishelter.kirgoussios.com");
+        assert_eq!(service.id, "https://aishelter.kirgoussios.com/.well-known/agent-service.json");
+
+        let directory = build_agent_directory("https://aishelter.kirgoussios.com");
+        assert_eq!(
+            directory.id,
+            "https://aishelter.kirgoussios.com/.well-known/agent-directory.json"
+        );
+    }
 }
