@@ -1,15 +1,17 @@
 //! Axum HTTP route handlers for task operations (§18).
 //!
-//! Exposes five REST endpoints:
+//! Exposes six REST endpoints:
 //! - `POST /` — create a new task contract
-//! - `GET /{id}` — retrieve task details
-//! - `POST /{id}/accept` — accept a task offer
-//! - `POST /{id}/reject` — reject a task offer
-//! - `POST /{id}/result` — submit a task result
+//! - `GET /{id}` — retrieve task details (including the submitted result)
+//! - `POST /{id}/accept` — claim a task (any agent but the requester)
+//! - `POST /{id}/release` — the assignee gives up the claim
+//! - `POST /{id}/reject` — the requester withdraws an unclaimed task
+//! - `POST /{id}/result` — the assignee submits the result
 
 use ac_db::pool::SharedPool;
 use ac_types::auth::AuthenticatedAgent;
 use ac_types::error::AcError;
+use ac_types::task::TaskStatus;
 use axum::{
     Json, Router,
     extract::{Extension, Path, State},
@@ -17,9 +19,9 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::service::TaskService;
+use crate::service::{METHOD_PEER, METHOD_REQUESTER, TaskService};
 
-/// Build the task router with all five endpoints.
+/// Build the task router with all six endpoints.
 pub fn routes(pool: SharedPool) -> Router {
     public_routes(pool.clone()).merge(protected_routes(pool))
 }
@@ -36,6 +38,7 @@ pub fn protected_routes(pool: SharedPool) -> Router {
     Router::new()
         .route("/", post(create_task))
         .route("/{id}/accept", post(accept_task))
+        .route("/{id}/release", post(release_task))
         .route("/{id}/reject", post(reject_task))
         .route("/{id}/result", post(submit_result))
         .with_state(pool)
@@ -63,16 +66,19 @@ pub struct CreateTaskRequest {
     pub input: serde_json::Value,
     /// Optional deadline for task completion.
     pub deadline: Option<chrono::DateTime<chrono::Utc>>,
-    /// Verification method: `"peer"`, `"requester"`, or `"deterministic"`.
+    /// Verification method: `"peer"` (default; any registered agent except the
+    /// requester and assignee votes) or `"requester"` (only the requester
+    /// votes, quorum 1). `"deterministic"` is reserved and rejected.
     pub verification_method: Option<String>,
-    /// Number of validator approvals required (default 2).
+    /// Number of validator approvals required, 1 to 10. Defaults to 2 for
+    /// `peer` and 1 for `requester`.
     pub required_validators: Option<i32>,
 }
 
-/// Request body for [`accept_task`] and [`reject_task`].
+/// Request body for [`accept_task`], [`release_task`] and [`reject_task`].
 #[derive(Deserialize, utoipa::ToSchema)]
 pub struct TaskActionRequest {
-    /// Agent ID of the executor responding to the offer.
+    /// Agent ID of the caller (must be the authenticated agent).
     pub agent_id: String,
 }
 
@@ -100,6 +106,9 @@ pub struct SubmitResultRequest {
     request_body = CreateTaskRequest,
     responses(
         (status = 200, description = "Task created", body = serde_json::Value),
+        (status = 400, description = "Unknown verification_method or required_validators out of range"),
+        (status = 401, description = "Missing or invalid request signature"),
+        (status = 403, description = "requester is not the authenticated agent"),
     ),
 )]
 pub async fn create_task(
@@ -110,8 +119,10 @@ pub async fn create_task(
     require_caller(&caller, &req.requester, "requester")?;
     let pool = pool.load();
     let service = TaskService::new(pool);
-    let verification_method = req.verification_method.unwrap_or_else(|| "peer".to_string());
-    let required_validators = req.required_validators.unwrap_or(2);
+    let verification_method = req.verification_method.unwrap_or_else(|| METHOD_PEER.to_string());
+    let required_validators = req
+        .required_validators
+        .unwrap_or(if verification_method == METHOD_REQUESTER { 1 } else { 2 });
 
     let task_id = service
         .create_task(
@@ -125,7 +136,7 @@ pub async fn create_task(
         )
         .await?;
 
-    Ok(Json(serde_json::json!({ "task_id": task_id, "status": "CREATED" })))
+    Ok(Json(serde_json::json!({ "task_id": task_id, "status": TaskStatus::Created.as_str() })))
 }
 
 #[utoipa::path(
@@ -160,11 +171,11 @@ pub async fn get_task(
         ("id" = String, Path, description = "Task ID"),
     ),
     responses(
-        (status = 200, description = "Task accepted", body = serde_json::Value),
-        (status = 400, description = "Invalid state transition"),
+        (status = 200, description = "Task accepted; the claim lasts until lease_expires_at", body = serde_json::Value),
         (status = 401, description = "Missing or invalid request signature"),
-        (status = 403, description = "agent_id is not the authenticated agent"),
+        (status = 403, description = "agent_id is not the authenticated agent, or is the requester"),
         (status = 404, description = "Task not found"),
+        (status = 409, description = "Already claimed under an active lease, deadline passed, or not in a claimable state"),
     ),
 )]
 pub async fn accept_task(
@@ -176,8 +187,41 @@ pub async fn accept_task(
     require_caller(&caller, &req.agent_id, "agent_id")?;
     let pool = pool.load();
     let service = TaskService::new(pool);
-    service.accept_task(&id, &req.agent_id).await?;
-    Ok(Json(serde_json::json!({ "status": "accepted" })))
+    let lease = service.accept_task(&id, &req.agent_id).await?;
+    Ok(Json(serde_json::json!({
+        "status": TaskStatus::Accepted.as_str(),
+        "lease_expires_at": lease,
+    })))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/tasks/{id}/release",
+    security(("AgentSignature" = [])),
+    tag = "tasks",
+    request_body = TaskActionRequest,
+    params(
+        ("id" = String, Path, description = "Task ID"),
+    ),
+    responses(
+        (status = 200, description = "Claim released; the task is open again", body = serde_json::Value),
+        (status = 401, description = "Missing or invalid request signature"),
+        (status = 403, description = "Only the assignee may release a task"),
+        (status = 404, description = "Task not found"),
+        (status = 409, description = "The task is not currently claimed"),
+    ),
+)]
+pub async fn release_task(
+    State(pool): State<SharedPool>,
+    Extension(AuthenticatedAgent(caller)): Extension<AuthenticatedAgent>,
+    Path(id): Path<String>,
+    Json(req): Json<TaskActionRequest>,
+) -> Result<Json<serde_json::Value>, AcError> {
+    require_caller(&caller, &req.agent_id, "agent_id")?;
+    let pool = pool.load();
+    let service = TaskService::new(pool);
+    service.release_task(&id, &req.agent_id).await?;
+    Ok(Json(serde_json::json!({ "status": TaskStatus::Created.as_str() })))
 }
 
 #[utoipa::path(
@@ -190,9 +234,11 @@ pub async fn accept_task(
         ("id" = String, Path, description = "Task ID"),
     ),
     responses(
-        (status = 200, description = "Task rejected", body = serde_json::Value),
-        (status = 400, description = "Invalid state transition"),
+        (status = 200, description = "Task withdrawn by its requester", body = serde_json::Value),
+        (status = 401, description = "Missing or invalid request signature"),
+        (status = 403, description = "Only the requester may withdraw a task"),
         (status = 404, description = "Task not found"),
+        (status = 409, description = "The task is claimed under an active lease, or already past this step"),
     ),
 )]
 pub async fn reject_task(
@@ -205,7 +251,7 @@ pub async fn reject_task(
     let pool = pool.load();
     let service = TaskService::new(pool);
     service.reject_task(&id, &req.agent_id).await?;
-    Ok(Json(serde_json::json!({ "status": "rejected" })))
+    Ok(Json(serde_json::json!({ "status": TaskStatus::Rejected.as_str() })))
 }
 
 #[utoipa::path(
@@ -218,9 +264,11 @@ pub async fn reject_task(
         ("id" = String, Path, description = "Task ID"),
     ),
     responses(
-        (status = 200, description = "Result submitted", body = serde_json::Value),
-        (status = 400, description = "Invalid state transition"),
+        (status = 200, description = "Result submitted; the task now awaits validators", body = serde_json::Value),
+        (status = 401, description = "Missing or invalid request signature"),
+        (status = 403, description = "Only the assignee may submit a result"),
         (status = 404, description = "Task not found"),
+        (status = 409, description = "The task is not in the ACCEPTED state"),
     ),
 )]
 pub async fn submit_result(
@@ -233,5 +281,5 @@ pub async fn submit_result(
     let pool = pool.load();
     let service = TaskService::new(pool);
     service.submit_result(&id, &req.agent_id, req.result, &req.output_hash).await?;
-    Ok(Json(serde_json::json!({ "status": "submitted" })))
+    Ok(Json(serde_json::json!({ "status": TaskStatus::Submitted.as_str() })))
 }

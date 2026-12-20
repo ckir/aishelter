@@ -68,6 +68,7 @@ impl Modify for SigningScheme {
         ac_tasks::handler::create_task,
         ac_tasks::handler::get_task,
         ac_tasks::handler::accept_task,
+        ac_tasks::handler::release_task,
         ac_tasks::handler::reject_task,
         ac_tasks::handler::submit_result,
         ac_validation::handler::validate_task,

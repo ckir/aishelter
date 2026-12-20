@@ -55,6 +55,14 @@ pub enum AcError {
         String,
     ),
 
+    /// The action conflicts with the current state of the resource (a lost
+    /// race, a claim that is still held, a task already past this step).
+    #[error("conflict: {0}")]
+    Conflict(
+        /// What state the resource is in.
+        String,
+    ),
+
     /// The requested task ID does not exist.
     #[error("task not found: {0}")]
     TaskNotFound(
@@ -104,7 +112,9 @@ impl axum::response::IntoResponse for AcError {
             AcError::Forbidden(_) => axum::http::StatusCode::FORBIDDEN,
             AcError::InvalidRequest(_) => axum::http::StatusCode::BAD_REQUEST,
             AcError::DuplicateRegistration(_) => axum::http::StatusCode::CONFLICT,
-            AcError::InvalidTaskTransition { .. } => axum::http::StatusCode::BAD_REQUEST,
+            AcError::InvalidTaskTransition { .. } | AcError::Conflict(_) => {
+                axum::http::StatusCode::CONFLICT
+            }
             AcError::InvalidSignature(_) => axum::http::StatusCode::UNAUTHORIZED,
             AcError::InsufficientValidators { .. } => axum::http::StatusCode::BAD_REQUEST,
             _ => axum::http::StatusCode::INTERNAL_SERVER_ERROR,
@@ -125,5 +135,15 @@ mod tests {
     fn invalid_signature_is_unauthorized() {
         let resp = AcError::InvalidSignature("bad".into()).into_response();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// Acting on a task in the wrong state, or losing a claim race, is a
+    /// conflict with the resource's current state (409), not a malformed request.
+    #[test]
+    fn state_conflicts_are_409() {
+        let transition =
+            AcError::InvalidTaskTransition { from: "CREATED".into(), to: "SUBMITTED".into() };
+        assert_eq!(transition.into_response().status(), StatusCode::CONFLICT);
+        assert_eq!(AcError::Conflict("held".into()).into_response().status(), StatusCode::CONFLICT);
     }
 }

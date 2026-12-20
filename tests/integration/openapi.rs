@@ -180,6 +180,7 @@ async fn spec_documents_request_signing_on_protected_operations_only() {
         ("/v1/agents/{id}/card", "put"),
         ("/v1/tasks", "post"),
         ("/v1/tasks/{id}/accept", "post"),
+        ("/v1/tasks/{id}/release", "post"),
         ("/v1/tasks/{id}/reject", "post"),
         ("/v1/tasks/{id}/result", "post"),
         ("/v1/validations/{task_id}/validate", "post"),

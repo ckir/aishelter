@@ -1,17 +1,54 @@
 //! Core task service with database access (§18-20).
 //!
 //! The [`TaskService`] owns all database interactions for the task
-//! subsystem: creating task contracts, querying task state, transitioning
-//! tasks through the lifecycle state machine, and recording submitted
-//! results.
+//! subsystem: creating task contracts, querying task state, moving tasks
+//! through the lifecycle state machine, and recording submitted results.
+//!
+//! Every state-changing operation runs in one transaction that first locks the
+//! task row (`SELECT ... FOR UPDATE`). The state check, the role check and the
+//! write therefore see the same row, so two concurrent accepts cannot both
+//! succeed and a result and its status change commit together or not at all.
+//!
+//! # Claims and leases
+//!
+//! Any registered agent except the requester may accept a `CREATED` task. The
+//! claim lasts until `lease_expires_at`: the task deadline when there is one,
+//! otherwise [`DEFAULT_LEASE_HOURS`] hours. The lease is *lazy*: nothing runs
+//! when it expires. It only matters when another agent accepts, which then takes
+//! the task over. The assignee may release a claim early.
 
 use ac_types::error::AcError;
 use ac_types::task::TaskStatus;
-use chrono::Utc;
-use sqlx::PgPool;
+use chrono::{DateTime, Duration, Utc};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::lifecycle::is_valid_transition;
+
+/// How long a claim lasts when the task has no deadline.
+pub const DEFAULT_LEASE_HOURS: i64 = 24;
+/// Smallest allowed validator quorum.
+pub const MIN_VALIDATORS: i32 = 1;
+/// Largest allowed validator quorum.
+pub const MAX_VALIDATORS: i32 = 10;
+/// Validators are any registered agent other than the requester and assignee.
+pub const METHOD_PEER: &str = "peer";
+/// The requester alone decides. A single voter, so it cannot be outvoted by
+/// freshly registered agents.
+pub const METHOD_REQUESTER: &str = "requester";
+
+/// The fields of a task row that decide what may happen next.
+struct Locked {
+    status: TaskStatus,
+    requester: String,
+    assigned: Option<String>,
+    lease: Option<DateTime<Utc>>,
+    deadline: Option<DateTime<Utc>>,
+}
+
+fn db(e: sqlx::Error) -> AcError {
+    AcError::Database(e.to_string())
+}
 
 /// Task service backed by a PostgreSQL connection pool.
 pub struct TaskService {
@@ -25,10 +62,41 @@ impl TaskService {
         Self { pool }
     }
 
+    /// Lock the task row for the rest of the transaction and read its state.
+    async fn lock(tx: &mut Transaction<'_, Postgres>, task_id: &str) -> Result<Locked, AcError> {
+        let row = sqlx::query(
+            "SELECT status, requester_agent_id, assigned_agent_id, lease_expires_at,
+                    constraints_deadline
+             FROM tasks WHERE task_id = $1 FOR UPDATE",
+        )
+        .bind(task_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db)?
+        .ok_or_else(|| AcError::TaskNotFound(task_id.to_string()))?;
+
+        let status: String = row.get("status");
+        Ok(Locked {
+            status: status
+                .parse()
+                .map_err(|_| AcError::Internal(format!("invalid task status: {status}")))?,
+            requester: row.get("requester_agent_id"),
+            assigned: row.get("assigned_agent_id"),
+            lease: row.get("lease_expires_at"),
+            deadline: row.get("constraints_deadline"),
+        })
+    }
+
+    /// The error for acting on a task that is not in a state allowing `to`.
+    fn wrong_state(from: TaskStatus, to: TaskStatus) -> AcError {
+        AcError::InvalidTaskTransition { from: from.to_string(), to: to.to_string() }
+    }
+
     /// Create a new task contract and store it in the database.
     ///
-    /// // Generate a UUID-based task ID.
-    /// // Insert the row with status = 'CREATED'.
+    /// The verification method must be `peer` or `requester`; `required_validators`
+    /// must be within [`MIN_VALIDATORS`]..=[`MAX_VALIDATORS`], and exactly 1 for
+    /// `requester` (a single voter).
     #[allow(clippy::too_many_arguments)]
     pub async fn create_task(
         &self,
@@ -36,10 +104,28 @@ impl TaskService {
         capability: &str,
         description: &str,
         input: serde_json::Value,
-        deadline: Option<chrono::DateTime<Utc>>,
+        deadline: Option<DateTime<Utc>>,
         verification_method: &str,
         required_validators: i32,
     ) -> Result<String, AcError> {
+        if verification_method != METHOD_PEER && verification_method != METHOD_REQUESTER {
+            return Err(AcError::InvalidRequest(format!(
+                "verification_method must be \"{METHOD_PEER}\" or \"{METHOD_REQUESTER}\", got \
+                 {verification_method:?} (\"deterministic\" is not implemented)"
+            )));
+        }
+        if !(MIN_VALIDATORS..=MAX_VALIDATORS).contains(&required_validators) {
+            return Err(AcError::InvalidRequest(format!(
+                "required_validators must be between {MIN_VALIDATORS} and {MAX_VALIDATORS}, got \
+                 {required_validators}"
+            )));
+        }
+        if verification_method == METHOD_REQUESTER && required_validators != 1 {
+            return Err(AcError::InvalidRequest(
+                "required_validators must be 1 when verification_method is \"requester\"".into(),
+            ));
+        }
+
         let task_id = format!("task_{}", Uuid::new_v4());
         let now = Utc::now();
 
@@ -58,79 +144,157 @@ impl TaskService {
         .bind(now)
         .execute(&self.pool)
         .await
-        .map_err(|e| AcError::Database(e.to_string()))?;
+        .map_err(db)?;
 
         Ok(task_id)
     }
 
-    /// Retrieve full task details by ID.
-    ///
-    /// // Read all task columns and return as a JSON object.
+    /// Retrieve full task details by ID, including the submitted result (if
+    /// any) so validators and the requester can see what they are judging.
     pub async fn get_task(&self, task_id: &str) -> Result<serde_json::Value, AcError> {
-        // Pre-declare the tuple type for the SELECT columns.
-        type TaskRow = (
-            String,                        // task_id
-            String,                        // requester_agent_id
-            Option<String>,                // assigned_agent_id
-            String,                        // capability
-            String,                        // description
-            serde_json::Value,             // input
-            Option<chrono::DateTime<Utc>>, // constraints_deadline
-            String,                        // verification_method
-            i32,                           // required_validators
-            String,                        // status
-            chrono::DateTime<Utc>,         // created_at
-            chrono::DateTime<Utc>,         // updated_at
-        );
-        let row: Option<TaskRow> = sqlx::query_as(
-            "SELECT task_id, requester_agent_id, assigned_agent_id, capability, description,
-                        input, constraints_deadline, verification_method, required_validators,
-                        status, created_at, updated_at
-                 FROM tasks WHERE task_id = $1",
+        let row = sqlx::query(
+            "SELECT t.task_id, t.requester_agent_id, t.assigned_agent_id, t.capability,
+                    t.description, t.input, t.constraints_deadline, t.verification_method,
+                    t.required_validators, t.status, t.lease_expires_at, t.created_at,
+                    t.updated_at, r.result_data, r.output_hash, r.agent_id AS submitted_by,
+                    r.submitted_at
+             FROM tasks t LEFT JOIN task_results r ON r.task_id = t.task_id
+             WHERE t.task_id = $1",
         )
         .bind(task_id)
         .fetch_optional(&self.pool)
         .await
-        .map_err(|e| AcError::Database(e.to_string()))?;
+        .map_err(db)?
+        .ok_or_else(|| AcError::TaskNotFound(task_id.to_string()))?;
 
-        match row {
-            Some(r) => Ok(serde_json::json!({
-                "task_id": r.0, "requester": r.1, "assigned_agent_id": r.2,
-                "capability": r.3, "description": r.4, "input": r.5,
-                "deadline": r.6, "verification_method": r.7,
-                "required_validators": r.8, "status": r.9,
-                "created_at": r.10, "updated_at": r.11,
-            })),
-            None => Err(AcError::TaskNotFound(task_id.to_string())),
+        Ok(serde_json::json!({
+            "task_id": row.get::<String, _>("task_id"),
+            "requester": row.get::<String, _>("requester_agent_id"),
+            "assigned_agent_id": row.get::<Option<String>, _>("assigned_agent_id"),
+            "capability": row.get::<String, _>("capability"),
+            "description": row.get::<String, _>("description"),
+            "input": row.get::<serde_json::Value, _>("input"),
+            "deadline": row.get::<Option<DateTime<Utc>>, _>("constraints_deadline"),
+            "verification_method": row.get::<String, _>("verification_method"),
+            "required_validators": row.get::<i32, _>("required_validators"),
+            "status": row.get::<String, _>("status"),
+            "lease_expires_at": row.get::<Option<DateTime<Utc>>, _>("lease_expires_at"),
+            "created_at": row.get::<DateTime<Utc>, _>("created_at"),
+            "updated_at": row.get::<DateTime<Utc>, _>("updated_at"),
+            "result": row.get::<Option<serde_json::Value>, _>("result_data"),
+            "output_hash": row.get::<Option<String>, _>("output_hash"),
+            "submitted_by": row.get::<Option<String>, _>("submitted_by"),
+            "submitted_at": row.get::<Option<DateTime<Utc>>, _>("submitted_at"),
+        }))
+    }
+
+    /// Claim a task. Returns when the claim's lease expires.
+    ///
+    /// Allowed on a `CREATED` task, or on an `ACCEPTED` task whose lease has
+    /// expired (a takeover). The requester cannot claim their own task, and a
+    /// task whose deadline has passed cannot be claimed.
+    pub async fn accept_task(
+        &self,
+        task_id: &str,
+        agent_id: &str,
+    ) -> Result<DateTime<Utc>, AcError> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let task = Self::lock(&mut tx, task_id).await?;
+
+        if task.requester == agent_id {
+            return Err(AcError::Forbidden("the requester cannot accept their own task".into()));
         }
-    }
+        let now = Utc::now();
+        match task.status {
+            TaskStatus::Created => {}
+            TaskStatus::Accepted => {
+                if !task.lease.is_none_or(|lease| lease <= now) {
+                    return Err(AcError::Conflict("the task is already accepted".into()));
+                }
+            }
+            other => return Err(Self::wrong_state(other, TaskStatus::Accepted)),
+        }
+        if task.deadline.is_some_and(|d| d <= now) {
+            return Err(AcError::Conflict("the task deadline has passed".into()));
+        }
 
-    /// Accept a task offer.
-    ///
-    /// // Validates that the current status is CREATED or OFFERED.
-    /// // Sets assigned_agent_id and transitions to ACCEPTED.
-    pub async fn accept_task(&self, task_id: &str, agent_id: &str) -> Result<(), AcError> {
-        self.do_transition(
-            task_id,
-            agent_id,
-            &[TaskStatus::Created, TaskStatus::Offered],
-            TaskStatus::Accepted,
-            true,
+        let lease = task.deadline.unwrap_or(now + Duration::hours(DEFAULT_LEASE_HOURS));
+        sqlx::query(
+            "UPDATE tasks SET status = $1, assigned_agent_id = $2, lease_expires_at = $3,
+                    updated_at = NOW()
+             WHERE task_id = $4",
         )
+        .bind(TaskStatus::Accepted.as_str())
+        .bind(agent_id)
+        .bind(lease)
+        .bind(task_id)
+        .execute(&mut *tx)
         .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(lease)
     }
 
-    /// Reject a task offer.
-    ///
-    /// // Only valid from the OFFERED state.
-    pub async fn reject_task(&self, task_id: &str, _agent_id: &str) -> Result<(), AcError> {
-        self.transition_task_simple(task_id, TaskStatus::Offered, TaskStatus::Rejected).await
+    /// Give up a claim. Only the assignee may, and only while the task is `ACCEPTED`.
+    pub async fn release_task(&self, task_id: &str, agent_id: &str) -> Result<(), AcError> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let task = Self::lock(&mut tx, task_id).await?;
+
+        if task.status != TaskStatus::Accepted {
+            return Err(Self::wrong_state(task.status, TaskStatus::Created));
+        }
+        if task.assigned.as_deref() != Some(agent_id) {
+            return Err(AcError::Forbidden("only the assignee can release a task".into()));
+        }
+        debug_assert!(is_valid_transition(TaskStatus::Accepted, TaskStatus::Created));
+
+        sqlx::query(
+            "UPDATE tasks SET status = $1, assigned_agent_id = NULL, lease_expires_at = NULL,
+                    updated_at = NOW()
+             WHERE task_id = $2",
+        )
+        .bind(TaskStatus::Created.as_str())
+        .bind(task_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)
     }
 
-    /// Submit a task result for validation.
-    ///
-    /// // Checks that the current status allows a transition to SUBMITTED.
-    /// // Inserts a row into task_results with the output hash.
+    /// Withdraw a task (the `reject` route). Only the requester may, while the
+    /// task is unclaimed, or claimed under a lease that has expired.
+    pub async fn reject_task(&self, task_id: &str, agent_id: &str) -> Result<(), AcError> {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let task = Self::lock(&mut tx, task_id).await?;
+
+        if task.requester != agent_id {
+            return Err(AcError::Forbidden("only the requester can withdraw a task".into()));
+        }
+        match task.status {
+            TaskStatus::Created => {}
+            TaskStatus::Accepted => {
+                if !task.lease.is_none_or(|lease| lease <= Utc::now()) {
+                    return Err(AcError::Conflict(
+                        "the task is claimed; wait for the lease to expire".into(),
+                    ));
+                }
+            }
+            other => return Err(Self::wrong_state(other, TaskStatus::Rejected)),
+        }
+        debug_assert!(is_valid_transition(task.status, TaskStatus::Rejected));
+
+        sqlx::query("UPDATE tasks SET status = $1, updated_at = NOW() WHERE task_id = $2")
+            .bind(TaskStatus::Rejected.as_str())
+            .bind(task_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)
+    }
+
+    /// Submit the result for validation. Only the assignee may, once, while
+    /// the task is `ACCEPTED`. The result row and the status change commit
+    /// together.
     pub async fn submit_result(
         &self,
         task_id: &str,
@@ -138,35 +302,17 @@ impl TaskService {
         result: serde_json::Value,
         output_hash: &str,
     ) -> Result<(), AcError> {
-        // Read the current task status to validate the transition.
-        let current_status: String =
-            sqlx::query_scalar("SELECT status FROM tasks WHERE task_id = $1")
-                .bind(task_id)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|e| AcError::Database(e.to_string()))?
-                .ok_or_else(|| AcError::TaskNotFound(task_id.to_string()))?;
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let task = Self::lock(&mut tx, task_id).await?;
 
-        let from: TaskStatus = current_status
-            .parse()
-            .map_err(|_| AcError::Internal(format!("invalid task status: {}", current_status)))?;
-
-        // Reject if the state machine doesn't allow this transition.
-        if !is_valid_transition(from, TaskStatus::Submitted) {
-            return Err(AcError::InvalidTaskTransition {
-                from: current_status,
-                to: "SUBMITTED".to_string(),
-            });
+        if task.status != TaskStatus::Accepted {
+            return Err(Self::wrong_state(task.status, TaskStatus::Submitted));
         }
+        if task.assigned.as_deref() != Some(agent_id) {
+            return Err(AcError::Forbidden("only the assignee can submit a result".into()));
+        }
+        debug_assert!(is_valid_transition(TaskStatus::Accepted, TaskStatus::Submitted));
 
-        // Transition the task to SUBMITTED.
-        sqlx::query("UPDATE tasks SET status = 'SUBMITTED', updated_at = NOW() WHERE task_id = $1")
-            .bind(task_id)
-            .execute(&self.pool)
-            .await
-            .map_err(|e| AcError::Database(e.to_string()))?;
-
-        // Record the submitted result with its output hash.
         sqlx::query(
             "INSERT INTO task_results (task_id, agent_id, result_data, output_hash, submitted_at)
              VALUES ($1, $2, $3, $4, NOW())",
@@ -175,104 +321,15 @@ impl TaskService {
         .bind(agent_id)
         .bind(&result)
         .bind(output_hash)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
-        .map_err(|e| AcError::Database(e.to_string()))?;
-
-        Ok(())
-    }
-
-    /// Transition a task, optionally setting the assigned agent.
-    ///
-    /// // Validates the current status is in from_allowed.
-    /// // Checks is_valid_transition for the state machine rule.
-    /// // Updates status and optionally assigned_agent_id.
-    async fn do_transition(
-        &self,
-        task_id: &str,
-        agent_id: &str,
-        from_allowed: &[TaskStatus],
-        to: TaskStatus,
-        set_assigned: bool,
-    ) -> Result<(), AcError> {
-        let current_status: String =
-            sqlx::query_scalar("SELECT status FROM tasks WHERE task_id = $1")
-                .bind(task_id)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|e| AcError::Database(e.to_string()))?
-                .ok_or_else(|| AcError::TaskNotFound(task_id.to_string()))?;
-
-        let from: TaskStatus = current_status
-            .parse()
-            .map_err(|_| AcError::Internal(format!("invalid task status: {}", current_status)))?;
-
-        // Both the allowed-from list and the state machine must agree.
-        if !from_allowed.contains(&from) || !is_valid_transition(from, to) {
-            return Err(AcError::InvalidTaskTransition {
-                from: current_status,
-                to: format!("{:?}", to),
-            });
-        }
-
-        if set_assigned {
-            sqlx::query(
-                "UPDATE tasks SET status = $1, assigned_agent_id = $2, updated_at = NOW() WHERE task_id = $3",
-            )
-            .bind(format!("{:?}", to))
-            .bind(agent_id)
-            .bind(task_id)
-            .execute(&self.pool)
-            .await
-            .map_err(|e| AcError::Database(e.to_string()))?;
-        } else {
-            sqlx::query("UPDATE tasks SET status = $1, updated_at = NOW() WHERE task_id = $2")
-                .bind(format!("{:?}", to))
-                .bind(task_id)
-                .execute(&self.pool)
-                .await
-                .map_err(|e| AcError::Database(e.to_string()))?;
-        }
-
-        Ok(())
-    }
-
-    /// Transition a task without modifying assigned_agent_id.
-    ///
-    /// // Used for simple single-from transitions like OFFERED→REJECTED.
-    async fn transition_task_simple(
-        &self,
-        task_id: &str,
-        from: TaskStatus,
-        to: TaskStatus,
-    ) -> Result<(), AcError> {
-        let current_status: String =
-            sqlx::query_scalar("SELECT status FROM tasks WHERE task_id = $1")
-                .bind(task_id)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|e| AcError::Database(e.to_string()))?
-                .ok_or_else(|| AcError::TaskNotFound(task_id.to_string()))?;
-
-        let cur: TaskStatus = current_status
-            .parse()
-            .map_err(|_| AcError::Internal(format!("invalid task status: {}", current_status)))?;
-
-        // Both the expected-from state and the state machine must agree.
-        if cur != from || !is_valid_transition(cur, to) {
-            return Err(AcError::InvalidTaskTransition {
-                from: current_status,
-                to: format!("{:?}", to),
-            });
-        }
-
+        .map_err(db)?;
         sqlx::query("UPDATE tasks SET status = $1, updated_at = NOW() WHERE task_id = $2")
-            .bind(format!("{:?}", to))
+            .bind(TaskStatus::Submitted.as_str())
             .bind(task_id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
-            .map_err(|e| AcError::Database(e.to_string()))?;
-
-        Ok(())
+            .map_err(db)?;
+        tx.commit().await.map_err(db)
     }
 }

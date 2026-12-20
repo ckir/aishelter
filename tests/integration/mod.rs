@@ -20,6 +20,7 @@ mod rate_limit;
 mod registry;
 mod registry_authz;
 mod reputation;
+mod task_lifecycle;
 mod tasks;
 mod tasks_authz;
 mod validation;
