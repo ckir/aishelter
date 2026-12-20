@@ -128,8 +128,17 @@ impl ReputationService {
         .map_err(|e| AcError::Database(e.to_string()))?;
 
         let (validation_tasks, validation_accuracy): (i64, f64) = sqlx::query_as(
-            "SELECT COUNT(*), COALESCE(AVG(CASE WHEN decision = 'approve' THEN 1.0 ELSE 0.0 END), 0.0)
-             FROM validations WHERE validator_agent_id = $1"
+            // Only votes on tasks that resolved count: a vote on a task still
+            // waiting for quorum, or one that ended DISPUTED, proves nothing.
+            // Accuracy is the share of those votes that agree with the verdict.
+            // The cast matters: AVG over a numeric literal is NUMERIC, which does
+            // not decode as f64 (every call used to fail with a 500).
+            "SELECT COUNT(*),
+                    COALESCE(AVG(CASE WHEN (v.decision = 'approve' AND t.status = 'VERIFIED')
+                                        OR (v.decision = 'reject' AND t.status = 'REJECTED')
+                                      THEN 1.0 ELSE 0.0 END)::float8, 0.0)::float8
+             FROM validations v JOIN tasks t ON t.task_id = v.task_id
+             WHERE v.validator_agent_id = $1 AND t.status IN ('VERIFIED', 'REJECTED')",
         )
         .bind(agent_id)
         .fetch_one(&self.pool)

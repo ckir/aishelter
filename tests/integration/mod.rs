@@ -7,6 +7,7 @@
 
 mod adversarial;
 mod auth;
+mod contributions;
 mod directory_authz;
 mod discovery;
 mod harness;
