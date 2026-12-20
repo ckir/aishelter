@@ -19,7 +19,7 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::service::{METHOD_PEER, METHOD_REQUESTER, TaskService};
+use crate::service::{METHOD_PEER, TaskService, default_required_validators};
 
 /// Build the task router with all six endpoints.
 pub fn routes(pool: SharedPool) -> Router {
@@ -122,7 +122,7 @@ pub async fn create_task(
     let verification_method = req.verification_method.unwrap_or_else(|| METHOD_PEER.to_string());
     let required_validators = req
         .required_validators
-        .unwrap_or(if verification_method == METHOD_REQUESTER { 1 } else { 2 });
+        .unwrap_or_else(|| default_required_validators(&verification_method));
 
     let task_id = service
         .create_task(

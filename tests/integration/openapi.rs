@@ -198,3 +198,30 @@ async fn spec_documents_request_signing_on_protected_operations_only() {
         assert!(!secured(path, method), "{method} {path} is public");
     }
 }
+
+/// The documented status codes match what the lifecycle routes really return:
+/// a role violation is 403 and a state conflict is 409. A client generated from
+/// the spec must know about both.
+#[tokio::test]
+async fn lifecycle_routes_document_their_conflict_and_role_responses() {
+    let app = TestApp::setup().await;
+    let resp = app.get("/api/openapi.json").await;
+    let spec: serde_json::Value = TestApp::json_body(resp).await;
+
+    let documents = |path: &str, code: &str| -> bool {
+        spec["paths"][path]["post"]["responses"].get(code).is_some()
+    };
+    for path in [
+        "/v1/tasks/{id}/accept",
+        "/v1/tasks/{id}/release",
+        "/v1/tasks/{id}/reject",
+        "/v1/tasks/{id}/result",
+        "/v1/validations/{task_id}/validate",
+    ] {
+        for code in ["403", "404", "409"] {
+            assert!(documents(path, code), "POST {path} must document {code}");
+        }
+    }
+    assert!(documents("/v1/tasks", "400"), "create documents its input validation");
+    assert!(documents("/v1/validations/{task_id}/validate", "400"), "bad decision is 400");
+}

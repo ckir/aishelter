@@ -17,12 +17,17 @@ UPDATE tasks SET required_validators = LEAST(10, GREATEST(1, required_validators
 
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS lease_expires_at TIMESTAMPTZ;
 
+ALTER TABLE tasks DROP CONSTRAINT IF EXISTS tasks_status_check;
 ALTER TABLE tasks ADD CONSTRAINT tasks_status_check CHECK (
     status IN ('CREATED', 'ACCEPTED', 'SUBMITTED', 'VERIFYING', 'VERIFIED', 'REJECTED', 'DISPUTED')
 );
+ALTER TABLE tasks DROP CONSTRAINT IF EXISTS tasks_required_validators_check;
 ALTER TABLE tasks ADD CONSTRAINT tasks_required_validators_check CHECK (
     required_validators BETWEEN 1 AND 10
 );
 
--- A task has at most one submitted result.
+-- A task has at most one submitted result. Earlier code could store several for
+-- one task; keep the latest of each so the unique index can be created.
+DELETE FROM task_results r USING task_results newer
+ WHERE r.task_id = newer.task_id AND r.id < newer.id;
 CREATE UNIQUE INDEX IF NOT EXISTS task_results_task_id_key ON task_results (task_id);

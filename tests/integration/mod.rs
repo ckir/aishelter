@@ -15,6 +15,7 @@ mod mailbox;
 mod mailbox_authz;
 mod maintenance;
 mod middleware;
+mod migration_003;
 mod openapi;
 mod rate_limit;
 mod registry;

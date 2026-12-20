@@ -37,6 +37,12 @@ pub const METHOD_PEER: &str = "peer";
 /// freshly registered agents.
 pub const METHOD_REQUESTER: &str = "requester";
 
+/// The quorum to use when the caller does not name one: a single voter in
+/// `requester` mode, otherwise two.
+pub fn default_required_validators(verification_method: &str) -> i32 {
+    if verification_method == METHOD_REQUESTER { 1 } else { 2 }
+}
+
 /// The fields of a task row that decide what may happen next.
 struct Locked {
     status: TaskStatus,
@@ -331,5 +337,30 @@ impl TaskService {
             .await
             .map_err(db)?;
         tx.commit().await.map_err(db)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Requester mode has exactly one voter, so its default quorum is 1; every
+    /// other method defaults to 2. REST, A2A and MCP all create tasks through
+    /// this default, so a caller that names only `requester` must not be
+    /// rejected for an unset quorum.
+    #[test]
+    fn default_quorum_follows_the_verification_method() {
+        assert_eq!(default_required_validators(METHOD_REQUESTER), 1);
+        assert_eq!(default_required_validators(METHOD_PEER), 2);
+        assert_eq!(default_required_validators("anything else"), 2);
+    }
+
+    /// The default is always accepted by `create_task`'s own bounds.
+    #[test]
+    fn the_default_quorum_is_within_the_allowed_range() {
+        for method in [METHOD_PEER, METHOD_REQUESTER] {
+            let n = default_required_validators(method);
+            assert!((MIN_VALIDATORS..=MAX_VALIDATORS).contains(&n), "{method}: {n}");
+        }
     }
 }
