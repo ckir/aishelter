@@ -1,8 +1,8 @@
 [Unit]
 Description=Agent Commons (aishelter) Control Plane
-After=network-online.target postgresql.service
+After=network-online.target postgresql@18-main.service
 Wants=network-online.target
-Requires=postgresql.service
+Requires=postgresql@18-main.service
 
 [Service]
 Type=simple
