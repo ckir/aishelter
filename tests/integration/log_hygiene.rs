@@ -21,7 +21,8 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 /// True for a line that logs a field with the Display sigil: `name = %value`,
 /// `name=%value`, the shorthand `(%value` / `, %value`, or `field::display(..)`.
 /// A `%` is the sigil when it sits where a field starts (after `=`, `(` or `,`)
-/// and a value follows it; a modulo (`a % b`) and `%=` never match.
+/// and a value follows it (or it starts the line, as rustfmt lays out one field
+/// per line); a modulo (`a % b`, `a%b`, a `% b` continuation) and `%=` never match.
 fn has_display_field(line: &str) -> bool {
     let code = line.trim_start();
     if code.starts_with("//") {
@@ -33,7 +34,7 @@ fn has_display_field(line: &str) -> bool {
     code.match_indices('%').any(|(at, _)| {
         let before = code[..at].trim_end().chars().next_back();
         let after = code[at + 1..].chars().next();
-        matches!(before, Some('=' | '(' | ','))
+        matches!(before, None | Some('=' | '(' | ',' | '{'))
             && after.is_some_and(|c| c.is_alphabetic() || matches!(c, '_' | '&' | '('))
     })
 }
@@ -41,7 +42,10 @@ fn has_display_field(line: &str) -> bool {
 #[test]
 fn no_tracing_field_uses_the_display_sigil() {
     let mut files = Vec::new();
-    rust_files(&Path::new(env!("CARGO_MANIFEST_DIR")).join("crates"), &mut files);
+    // Every workspace member's source: the `crates/` tree and the lambda test harness.
+    for root in ["crates", "lambda-test"] {
+        rust_files(&Path::new(env!("CARGO_MANIFEST_DIR")).join(root), &mut files);
+    }
     assert!(files.len() > 50, "scanned only {} files; the crates path moved", files.len());
 
     let mut offenders = Vec::new();
@@ -69,11 +73,18 @@ fn the_scanner_flags_a_display_field_and_ignores_lookalikes() {
     assert!(has_display_field(r#"    info!(service_id = %&service_id, "x");"#));
     assert!(has_display_field(r#"    info!(service_id = %(a.b()), "x");"#));
     assert!(has_display_field(r#"    info!(id = tracing::field::display(&id), "x");"#));
+    // A field alone on its line (rustfmt's one-field-per-line layout), shorthand
+    // or continued after a split `=`, has nothing before the `%` on that line.
+    assert!(has_display_field("    %service_id,"));
+    assert!(has_display_field("        %service_id"));
+    assert!(has_display_field("    info! { %service_id, \"x\" }"));
     // What it must leave alone: the Debug sigil, a modulo, a comment, a string.
     assert!(!has_display_field(r#"    info!(service_id = ?service_id, "x");"#));
     assert!(!has_display_field("    let r = total % 7;"));
     assert!(!has_display_field("    x %= 7;"));
     assert!(!has_display_field("    let r = a%b;"));
+    // rustfmt continues a long modulo with `% divisor` on the next line.
+    assert!(!has_display_field("    % divisor;"));
     assert!(!has_display_field("    let r = f(a, b % c);"));
     assert!(!has_display_field(r#"    info!(service_id = ?service_id, %"#));
     assert!(!has_display_field("    // error = %e is wrong here"));
