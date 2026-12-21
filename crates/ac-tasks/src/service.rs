@@ -238,13 +238,16 @@ impl TaskService {
         let lease = task.deadline.unwrap_or(now + Duration::hours(DEFAULT_LEASE_HOURS));
         sqlx::query(
             "UPDATE tasks SET status = $1, assigned_agent_id = $2, lease_expires_at = $3,
-                    first_claimed_at = COALESCE(first_claimed_at, NOW()), updated_at = NOW()
+                    first_claimed_at = COALESCE(first_claimed_at, $5), updated_at = NOW()
              WHERE task_id = $4",
         )
         .bind(TaskStatus::Accepted.as_str())
         .bind(agent_id)
         .bind(lease)
         .bind(task_id)
+        // The lease and the withdrawal check both use the application clock, so
+        // the claim time is written with it too, never the database's.
+        .bind(now)
         .execute(&mut *tx)
         .await
         .map_err(db)?;
