@@ -73,6 +73,7 @@ fn the_scanner_flags_a_display_field_and_ignores_lookalikes() {
     assert!(!has_display_field(r#"    info!(service_id = ?service_id, "x");"#));
     assert!(!has_display_field("    let r = total % 7;"));
     assert!(!has_display_field("    x %= 7;"));
+    assert!(!has_display_field("    let r = a%b;"));
     assert!(!has_display_field("    let r = f(a, b % c);"));
     assert!(!has_display_field(r#"    info!(service_id = ?service_id, %"#));
     assert!(!has_display_field("    // error = %e is wrong here"));
