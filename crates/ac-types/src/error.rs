@@ -119,11 +119,14 @@ impl axum::response::IntoResponse for AcError {
             AcError::InsufficientValidators { .. } => axum::http::StatusCode::BAD_REQUEST,
             _ => axum::http::StatusCode::INTERNAL_SERVER_ERROR,
         };
-        // A database error carries driver text (SQL, table and constraint
-        // names); the client gets a generic message, like the `ac-api` mapper.
-        let message = match &self {
-            AcError::Database(_) => "Internal server error".to_string(),
-            other => other.to_string(),
+        // A server-side failure (a database error, an internal error) can carry
+        // driver text, SQL, table and constraint names. The client gets a generic
+        // message; the detail goes to the server log.
+        let message = if status == axum::http::StatusCode::INTERNAL_SERVER_ERROR {
+            tracing::error!(error = %self, "request failed with a server error");
+            "Internal server error".to_string()
+        } else {
+            self.to_string()
         };
         (status, axum::Json(serde_json::json!({ "error": message }))).into_response()
     }
@@ -151,5 +154,36 @@ mod tests {
             AcError::InvalidTaskTransition { from: "CREATED".into(), to: "SUBMITTED".into() };
         assert_eq!(transition.into_response().status(), StatusCode::CONFLICT);
         assert_eq!(AcError::Conflict("held".into()).into_response().status(), StatusCode::CONFLICT);
+    }
+
+    /// The body text of a response, lower-cased.
+    async fn body_text(resp: axum::response::Response) -> String {
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+        String::from_utf8(bytes.to_vec()).unwrap().to_lowercase()
+    }
+
+    /// A server-side failure never shows its driver or internal text to the
+    /// client: both 500 variants answer a generic message.
+    #[tokio::test]
+    async fn server_errors_answer_a_generic_body() {
+        let secrets = [
+            AcError::Database("relation \"secret_table\" does not exist".into()),
+            AcError::Internal("fetch error: secret_table: connection refused".into()),
+        ];
+        for err in secrets {
+            let resp = err.into_response();
+            assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let text = body_text(resp).await;
+            assert!(!text.contains("secret_table"), "leaked: {text}");
+            assert_eq!(text, r#"{"error":"internal server error"}"#);
+        }
+    }
+
+    /// Client errors keep their explanatory message.
+    #[tokio::test]
+    async fn client_errors_keep_their_message() {
+        let resp = AcError::Conflict("the task is already accepted".into()).into_response();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        assert!(body_text(resp).await.contains("the task is already accepted"));
     }
 }

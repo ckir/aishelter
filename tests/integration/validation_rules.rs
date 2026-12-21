@@ -355,26 +355,37 @@ async fn a_failed_status_write_rolls_the_vote_back() {
 
     // A trigger that refuses this one task's move to VERIFIED, standing in for
     // any failure of the status write after the vote row has been inserted.
-    let trigger = format!("ta_fail_{}", task.replace('-', "_"));
-    sqlx::query(
-        "CREATE OR REPLACE FUNCTION ta_force_failure() RETURNS trigger LANGUAGE plpgsql
-         AS $$ BEGIN RAISE EXCEPTION 'forced failure'; END $$",
-    )
-    .execute(app.pool())
+    // Its function and name are unique to this task, it is bound to this task id
+    // by its WHEN clause (so a leftover after a panic cannot touch another
+    // test's rows), and the DDL gives up after 10s rather than queueing behind
+    // other tests' open transactions.
+    let name = format!("ta_fail_{}", task.replace('-', "_"));
+    let mut ddl = app.pool().begin().await.unwrap();
+    sqlx::query("SET LOCAL lock_timeout = '10s'").execute(&mut *ddl).await.unwrap();
+    sqlx::query(&format!(
+        "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql
+         AS $$ BEGIN RAISE EXCEPTION 'forced failure'; END $$"
+    ))
+    .execute(&mut *ddl)
     .await
     .unwrap();
     sqlx::query(&format!(
-        "CREATE TRIGGER {trigger} BEFORE UPDATE ON tasks FOR EACH ROW
+        "CREATE TRIGGER {name} BEFORE UPDATE ON tasks FOR EACH ROW
          WHEN (NEW.task_id = '{task}' AND NEW.status = 'VERIFIED')
-         EXECUTE FUNCTION ta_force_failure()"
+         EXECUTE FUNCTION {name}()"
     ))
-    .execute(app.pool())
+    .execute(&mut *ddl)
     .await
     .unwrap();
+    ddl.commit().await.unwrap();
 
     let code = vote(&app, &v, &task, "approve").await;
 
-    sqlx::query(&format!("DROP TRIGGER {trigger} ON tasks")).execute(app.pool()).await.unwrap();
+    let mut ddl = app.pool().begin().await.unwrap();
+    sqlx::query("SET LOCAL lock_timeout = '10s'").execute(&mut *ddl).await.unwrap();
+    sqlx::query(&format!("DROP TRIGGER {name} ON tasks")).execute(&mut *ddl).await.unwrap();
+    sqlx::query(&format!("DROP FUNCTION {name}()")).execute(&mut *ddl).await.unwrap();
+    ddl.commit().await.unwrap();
     assert_eq!(code, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(votes_recorded(&app, &task).await, 0, "the vote rolled back with the status");
     assert_eq!(app.task_status(&task).await, "SUBMITTED");
