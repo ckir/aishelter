@@ -107,6 +107,35 @@ async fn accuracy_is_agreement_with_the_final_verdict_not_the_approve_rate() {
 }
 
 #[tokio::test]
+async fn a_rejection_that_disagrees_with_the_verdict_counts_against_accuracy() {
+    let app = TestApp::setup().await;
+    let (requester, worker, v, other) = (
+        app.register_agent().await,
+        app.register_agent().await,
+        app.register_agent().await,
+        app.register_agent().await,
+    );
+    let verified = app.submitted_task(&requester, &worker, 1).await;
+    let rejected = app.submitted_task(&requester, &worker, 1).await;
+    vote(&app, &other, &verified, "approve").await;
+    vote(&app, &other, &rejected, "reject").await;
+    // Rows an older server could write: late votes that disagree with the verdict.
+    for (task, decision) in [(&verified, "reject"), (&rejected, "reject")] {
+        sqlx::query(
+            "INSERT INTO validations (task_id, validator_agent_id, decision) VALUES ($1, $2, $3)",
+        )
+        .bind(task)
+        .bind(&v.id)
+        .bind(decision)
+        .execute(app.pool())
+        .await
+        .unwrap();
+    }
+    // Rejecting the REJECTED task agrees; rejecting the VERIFIED task does not.
+    assert_eq!(contributions(&app, &v).await, (2, 0.5));
+}
+
+#[tokio::test]
 async fn contributions_of_an_unknown_agent_is_404_not_a_leaked_500() {
     let app = TestApp::setup().await;
     let resp = app.get("/v1/agents/agent_does_not_exist/contributions").await;

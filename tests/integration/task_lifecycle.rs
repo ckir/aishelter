@@ -564,6 +564,127 @@ async fn a_failed_result_insert_leaves_the_status_unchanged() {
     assert_eq!(app.task_status(&task).await, "ACCEPTED", "status and result commit together");
 }
 
+#[tokio::test]
+async fn a_database_failure_is_a_generic_500_that_leaks_no_sql() {
+    let app = TestApp::setup().await;
+    let requester = app.register_agent().await;
+    let worker = app.register_agent().await;
+    let task = app.create_task(&requester).await;
+    app.accept_task(&worker, &task).await;
+    // Same forced failure as above: the INSERT hits the one-result-per-task index.
+    sqlx::query("INSERT INTO task_results (task_id, agent_id, result_data) VALUES ($1, $2, '{}')")
+        .bind(&task)
+        .bind(&worker.id)
+        .execute(app.pool())
+        .await
+        .unwrap();
+
+    let resp = app.submit_result(&worker, &task).await;
+    assert_eq!(TestApp::status(&resp), StatusCode::INTERNAL_SERVER_ERROR);
+    let body: Value = TestApp::json_body(resp).await;
+    let text = body.to_string().to_lowercase();
+    for leaked in ["task_results", "duplicate", "constraint", "sqlx", "database error"] {
+        assert!(!text.contains(leaked), "the 500 body leaks `{leaked}`: {text}");
+    }
+    assert_eq!(body["error"], "Internal server error");
+}
+
+// --- actions on a task that is past the claim stage --------------------------
+
+#[tokio::test]
+async fn once_submitted_a_task_accepts_no_claim_release_withdrawal_or_result() {
+    let app = TestApp::setup().await;
+    let (requester, worker, other) =
+        (app.register_agent().await, app.register_agent().await, app.register_agent().await);
+    for state in ["SUBMITTED", "VERIFYING", "VERIFIED", "REJECTED", "DISPUTED"] {
+        let task = app.submitted_task(&requester, &worker, 2).await;
+        sqlx::query("UPDATE tasks SET status = $2 WHERE task_id = $1")
+            .bind(&task)
+            .bind(state)
+            .execute(app.pool())
+            .await
+            .unwrap();
+        let before = row(&app, &task).await;
+        let path = |action: &str| format!("/v1/tasks/{task}/{action}");
+
+        assert_eq!(post(&app, &other, &path("accept")).await, StatusCode::CONFLICT, "{state}");
+        assert_eq!(post(&app, &worker, &path("release")).await, StatusCode::CONFLICT, "{state}");
+        assert_eq!(post(&app, &requester, &path("reject")).await, StatusCode::CONFLICT, "{state}");
+        assert_eq!(
+            TestApp::status(&app.submit_result(&worker, &task).await),
+            StatusCode::CONFLICT,
+            "{state}"
+        );
+        assert_eq!(row(&app, &task).await, before, "nothing about the {state} task changed");
+    }
+}
+
+#[tokio::test]
+async fn a_legacy_claim_with_no_lease_can_be_taken_over() {
+    // Rows migrated from the old RUNNING status carry no lease: they count as expired.
+    let app = TestApp::setup().await;
+    let (requester, worker, other) =
+        (app.register_agent().await, app.register_agent().await, app.register_agent().await);
+    let task = app.create_task(&requester).await;
+    app.accept_task(&worker, &task).await;
+    sqlx::query(
+        "UPDATE tasks SET lease_expires_at = NULL, first_claimed_at = NULL WHERE task_id = $1",
+    )
+    .bind(&task)
+    .execute(app.pool())
+    .await
+    .unwrap();
+
+    assert_eq!(TestApp::status(&app.accept_task(&other, &task).await), StatusCode::OK);
+    let (status, assigned, lease) = row(&app, &task).await;
+    assert_eq!(status, "ACCEPTED");
+    assert_eq!(assigned.as_deref(), Some(other.id.as_str()));
+    assert!(lease.is_some(), "the takeover starts a real lease");
+}
+
+#[tokio::test]
+async fn a_legacy_claim_with_no_lease_can_be_withdrawn_by_the_requester() {
+    let app = TestApp::setup().await;
+    let (requester, worker) = (app.register_agent().await, app.register_agent().await);
+    let task = app.create_task(&requester).await;
+    app.accept_task(&worker, &task).await;
+    sqlx::query(
+        "UPDATE tasks SET lease_expires_at = NULL, first_claimed_at = NULL WHERE task_id = $1",
+    )
+    .bind(&task)
+    .execute(app.pool())
+    .await
+    .unwrap();
+
+    assert_eq!(post(&app, &requester, &format!("/v1/tasks/{task}/reject")).await, StatusCode::OK);
+    assert_eq!(app.task_status(&task).await, "REJECTED");
+}
+
+async fn post_body(
+    app: &TestApp,
+    who: &crate::harness::TestAgent,
+    path: &str,
+) -> (StatusCode, Value) {
+    let body = json!({ "agent_id": who.id });
+    let resp = app.send_signed(who, "POST", path, Some(&body)).await;
+    (TestApp::status(&resp), TestApp::json_body(resp).await)
+}
+
+#[tokio::test]
+async fn release_and_withdraw_report_the_resulting_status() {
+    let app = TestApp::setup().await;
+    let (requester, worker) = (app.register_agent().await, app.register_agent().await);
+
+    let claimed = app.create_task(&requester).await;
+    app.accept_task(&worker, &claimed).await;
+    let (code, body) = post_body(&app, &worker, &format!("/v1/tasks/{claimed}/release")).await;
+    assert_eq!((code, body), (StatusCode::OK, json!({ "status": "CREATED" })));
+
+    let open = app.create_task(&requester).await;
+    let (code, body) = post_body(&app, &requester, &format!("/v1/tasks/{open}/reject")).await;
+    assert_eq!((code, body), (StatusCode::OK, json!({ "status": "REJECTED" })));
+}
+
 // --- create-time validation --------------------------------------------------
 
 #[tokio::test]

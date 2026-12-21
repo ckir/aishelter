@@ -83,3 +83,58 @@ pub fn compute_quorum(required: usize, approvals: usize, rejections: usize) -> Q
     let result = QuorumResult { approved: approvals, rejected: rejections, required };
     result.decision()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The task status a vote tally leads to, as its canonical name.
+    fn status(required: usize, approved: usize, rejected: usize) -> &'static str {
+        QuorumResult { approved, rejected, required }.next_status().as_str()
+    }
+
+    /// Unanimity at the quorum resolves; a mixed tally disputes only once the
+    /// quorum's worth of votes is in. A majority never decides: a task needing
+    /// three votes with two approvals and one rejection is DISPUTED, not VERIFIED.
+    #[test]
+    fn only_a_unanimous_quorum_resolves_and_a_full_split_disputes() {
+        // (required, approved, rejected) -> status
+        let table = [
+            (1, 0, 0, "VERIFYING"),
+            (1, 1, 0, "VERIFIED"),
+            (1, 0, 1, "REJECTED"),
+            (2, 1, 0, "VERIFYING"),
+            (2, 2, 0, "VERIFIED"),
+            (2, 0, 2, "REJECTED"),
+            (2, 1, 1, "DISPUTED"),
+            (3, 2, 0, "VERIFYING"),
+            (3, 0, 2, "VERIFYING"),
+            (3, 1, 1, "VERIFYING"),
+            (3, 3, 0, "VERIFIED"),
+            (3, 0, 3, "REJECTED"),
+            (3, 2, 1, "DISPUTED"),
+            (3, 1, 2, "DISPUTED"),
+            (10, 9, 0, "VERIFYING"),
+            (10, 10, 0, "VERIFIED"),
+            (10, 5, 4, "VERIFYING"),
+            (10, 5, 5, "DISPUTED"),
+            (10, 9, 1, "DISPUTED"),
+        ];
+        for (required, approved, rejected, expected) in table {
+            assert_eq!(
+                status(required, approved, rejected),
+                expected,
+                "required {required}, {approved} approve, {rejected} reject"
+            );
+        }
+    }
+
+    /// The convenience function agrees with the struct it wraps.
+    #[test]
+    fn compute_quorum_matches_the_tally_decision() {
+        assert!(matches!(compute_quorum(3, 2, 1), QuorumDecision::Disputed));
+        assert!(matches!(compute_quorum(3, 3, 0), QuorumDecision::Verified));
+        assert!(matches!(compute_quorum(3, 0, 3), QuorumDecision::Rejected));
+        assert!(matches!(compute_quorum(3, 1, 1), QuorumDecision::Pending));
+    }
+}

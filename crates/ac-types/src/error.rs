@@ -119,7 +119,13 @@ impl axum::response::IntoResponse for AcError {
             AcError::InsufficientValidators { .. } => axum::http::StatusCode::BAD_REQUEST,
             _ => axum::http::StatusCode::INTERNAL_SERVER_ERROR,
         };
-        (status, axum::Json(serde_json::json!({ "error": self.to_string() }))).into_response()
+        // A database error carries driver text (SQL, table and constraint
+        // names); the client gets a generic message, like the `ac-api` mapper.
+        let message = match &self {
+            AcError::Database(_) => "Internal server error".to_string(),
+            other => other.to_string(),
+        };
+        (status, axum::Json(serde_json::json!({ "error": message }))).into_response()
     }
 }
 

@@ -296,3 +296,86 @@ async fn the_vote_history_is_readable_after_votes() {
     assert_eq!(votes[0]["decision"], "approve");
     assert!(votes[0]["id"].is_i64());
 }
+
+#[tokio::test]
+async fn a_quorum_of_three_resolves_only_on_unanimity_and_disputes_any_split() {
+    let app = TestApp::setup().await;
+    let (requester, worker) = (app.register_agent().await, app.register_agent().await);
+    let (v1, v2, v3) =
+        (app.register_agent().await, app.register_agent().await, app.register_agent().await);
+
+    // Two approvals are short of three; the third makes it VERIFIED.
+    let task = app.submitted_task(&requester, &worker, 3).await;
+    vote(&app, &v1, &task, "approve").await;
+    vote(&app, &v2, &task, "approve").await;
+    assert_eq!(app.task_status(&task).await, "VERIFYING");
+    vote(&app, &v3, &task, "approve").await;
+    assert_eq!(app.task_status(&task).await, "VERIFIED");
+
+    // Two approvals and a rejection is a dispute, not a majority verdict.
+    let task = app.submitted_task(&requester, &worker, 3).await;
+    vote(&app, &v1, &task, "approve").await;
+    vote(&app, &v2, &task, "approve").await;
+    vote(&app, &v3, &task, "reject").await;
+    assert_eq!(app.task_status(&task).await, "DISPUTED");
+
+    // Two rejections and an approval is a dispute too.
+    let task = app.submitted_task(&requester, &worker, 3).await;
+    vote(&app, &v1, &task, "reject").await;
+    vote(&app, &v2, &task, "reject").await;
+    vote(&app, &v3, &task, "approve").await;
+    assert_eq!(app.task_status(&task).await, "DISPUTED");
+
+    // Three rejections reject the task.
+    let task = app.submitted_task(&requester, &worker, 3).await;
+    for v in [&v1, &v2, &v3] {
+        vote(&app, v, &task, "reject").await;
+    }
+    assert_eq!(app.task_status(&task).await, "REJECTED");
+
+    // A split below the quorum's worth of votes is still pending.
+    let task = app.submitted_task(&requester, &worker, 3).await;
+    vote(&app, &v1, &task, "approve").await;
+    vote(&app, &v2, &task, "reject").await;
+    assert_eq!(app.task_status(&task).await, "VERIFYING");
+    vote(&app, &v3, &task, "approve").await;
+    assert_eq!(app.task_status(&task).await, "DISPUTED");
+}
+
+#[tokio::test]
+async fn a_failed_status_write_rolls_the_vote_back() {
+    let app = TestApp::setup().await;
+    let (requester, worker, v) =
+        (app.register_agent().await, app.register_agent().await, app.register_agent().await);
+    let task = app.submitted_task(&requester, &worker, 1).await;
+    assert!(
+        task.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+        "task id: {task}"
+    );
+
+    // A trigger that refuses this one task's move to VERIFIED, standing in for
+    // any failure of the status write after the vote row has been inserted.
+    let trigger = format!("ta_fail_{}", task.replace('-', "_"));
+    sqlx::query(
+        "CREATE OR REPLACE FUNCTION ta_force_failure() RETURNS trigger LANGUAGE plpgsql
+         AS $$ BEGIN RAISE EXCEPTION 'forced failure'; END $$",
+    )
+    .execute(app.pool())
+    .await
+    .unwrap();
+    sqlx::query(&format!(
+        "CREATE TRIGGER {trigger} BEFORE UPDATE ON tasks FOR EACH ROW
+         WHEN (NEW.task_id = '{task}' AND NEW.status = 'VERIFIED')
+         EXECUTE FUNCTION ta_force_failure()"
+    ))
+    .execute(app.pool())
+    .await
+    .unwrap();
+
+    let code = vote(&app, &v, &task, "approve").await;
+
+    sqlx::query(&format!("DROP TRIGGER {trigger} ON tasks")).execute(app.pool()).await.unwrap();
+    assert_eq!(code, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(votes_recorded(&app, &task).await, 0, "the vote rolled back with the status");
+    assert_eq!(app.task_status(&task).await, "SUBMITTED");
+}
