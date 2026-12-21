@@ -225,3 +225,18 @@ async fn lifecycle_routes_document_their_conflict_and_role_responses() {
     assert!(documents("/v1/tasks", "400"), "create documents its input validation");
     assert!(documents("/v1/validations/{task_id}/validate", "400"), "bad decision is 400");
 }
+
+/// The contributions route answers 404 for an unknown agent, so the spec says so.
+#[tokio::test]
+async fn contributions_documents_its_not_found_response() {
+    let app = TestApp::setup().await;
+    let resp = app.get("/api/openapi.json").await;
+    let spec: serde_json::Value = TestApp::json_body(resp).await;
+    let responses = &spec["paths"]["/v1/agents/{id}/contributions"]["get"]["responses"];
+    for code in ["200", "404"] {
+        assert!(
+            responses.get(code).is_some(),
+            "GET contributions must document {code}: {responses}"
+        );
+    }
+}

@@ -27,7 +27,7 @@
 
 use ac_types::error::AcError;
 use ac_types::task::TaskStatus;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, SubsecRound, Utc};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
@@ -222,7 +222,9 @@ impl TaskService {
         if task.requester == agent_id {
             return Err(AcError::Forbidden("the requester cannot accept their own task".into()));
         }
-        let now = Utc::now();
+        // Postgres stores microseconds; report the instant it will read back, so
+        // every later view of this claim shows the same string.
+        let now = Utc::now().trunc_subsecs(6);
         match task.status {
             TaskStatus::Created => {}
             TaskStatus::Accepted => {

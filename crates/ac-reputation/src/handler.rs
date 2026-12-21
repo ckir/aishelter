@@ -89,6 +89,7 @@ pub async fn get_reputation(
     ),
     responses(
         (status = 200, description = "Contribution stats", body = ContributionsResponse),
+        (status = 404, description = "Agent not found"),
         (status = 500, description = "Internal error"),
     ),
 )]
@@ -98,13 +99,10 @@ pub async fn get_contributions(
 ) -> Result<Json<ContributionsResponse>, (StatusCode, String)> {
     let pool = state.pool.load();
     let service = ReputationService::new(pool);
-    let stats = service.get_contributions(&agent_id).await.map_err(|e| match e {
-        ac_types::error::AcError::AgentNotFound(_) => {
-            (StatusCode::NOT_FOUND, format!("agent not found: {agent_id}"))
-        }
-        // Do not leak driver or SQL text to a public caller.
-        _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal error".to_string()),
-    })?;
+    let stats = service
+        .get_contributions(&agent_id)
+        .await
+        .map_err(|e| contributions_error(e, &agent_id))?;
 
     Ok(Json(ContributionsResponse {
         vwu_total: stats.vwu_total,
@@ -114,6 +112,18 @@ pub async fn get_contributions(
     }))
 }
 
+/// Map a contributions failure to a response. An unknown agent is a 404; any
+/// other failure is a generic 500, because driver and SQL text must never reach
+/// a public caller.
+fn contributions_error(e: ac_types::error::AcError, agent_id: &str) -> (StatusCode, String) {
+    match e {
+        ac_types::error::AcError::AgentNotFound(_) => {
+            (StatusCode::NOT_FOUND, format!("agent not found: {agent_id}"))
+        }
+        _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal error".to_string()),
+    }
+}
+
 /// Build the reputation router.
 pub fn routes(pool: SharedPool) -> Router {
     let state = ReputationState { pool };
@@ -121,4 +131,27 @@ pub fn routes(pool: SharedPool) -> Router {
         .route("/{id}/reputation", get(get_reputation))
         .route("/{id}/contributions", get(get_contributions))
         .with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ac_types::error::AcError;
+
+    #[test]
+    fn an_unknown_agent_is_404() {
+        let (status, body) =
+            contributions_error(AcError::AgentNotFound("agent_x".into()), "agent_x");
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body.contains("agent_x"));
+    }
+
+    /// Driver and SQL text must never reach a public caller.
+    #[test]
+    fn other_failures_are_a_generic_500_that_leaks_nothing() {
+        let secret = "relation \"validations\" does not exist at host db-internal.example";
+        let (status, body) = contributions_error(AcError::Database(secret.into()), "agent_x");
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!body.contains("validations") && !body.contains("db-internal"), "{body}");
+    }
 }

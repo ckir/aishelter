@@ -35,7 +35,8 @@ async fn migration_003_upgrades_legacy_rows() {
            ('t_off', 'a1', 'c', 'd', '{}', 'peer', 'OFFERED', 99),
            ('t_run', 'a1', 'c', 'd', '{}', 'peer', 'Running', 2),
            ('t_clo', 'a1', 'c', 'd', '{}', 'peer', 'Closed', -5),
-           ('t_req', 'a1', 'c', 'd', '{}', 'requester', 'Submitted', 2);
+           ('t_req', 'a1', 'c', 'd', '{}', 'requester', 'Submitted', 2),
+           ('t_det', 'a1', 'c', 'd', '{}', 'deterministic', 'Created', 2);
          INSERT INTO task_results (task_id, agent_id, result_data, output_hash) VALUES
            ('t_acc', 'a1', '{\"v\":1}', 'first'), ('t_acc', 'a1', '{\"v\":2}', 'second');",
     )
@@ -66,6 +67,13 @@ async fn migration_003_upgrades_legacy_rows() {
         sqlx::query("UPDATE tasks SET verification_method = 'requester', required_validators = 2")
             .execute(&pool)
             .await;
+    let method_of_det: String =
+        sqlx::query_scalar("SELECT verification_method FROM tasks WHERE task_id = 't_det'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let bad_method =
+        sqlx::query("UPDATE tasks SET verification_method = 'deterministic'").execute(&pool).await;
     let bad_status = sqlx::query("UPDATE tasks SET status = 'Accepted'").execute(&pool).await;
     let bad_quorum = sqlx::query("UPDATE tasks SET required_validators = 0").execute(&pool).await;
 
@@ -81,6 +89,7 @@ async fn migration_003_upgrades_legacy_rows() {
         [
             ("t_acc", "ACCEPTED", 1),
             ("t_clo", "VERIFIED", 1),
+            ("t_det", "CREATED", 2),
             ("t_off", "CREATED", 10),
             ("t_req", "SUBMITTED", 1),
             ("t_run", "ACCEPTED", 2),
@@ -92,6 +101,11 @@ async fn migration_003_upgrades_legacy_rows() {
         [("first".to_string(),)],
         "the superseded duplicate result is archived, not destroyed"
     );
+    assert_eq!(
+        method_of_det, "peer",
+        "an unimplemented method is stored as the peer mode it behaves as"
+    );
+    assert!(bad_method.is_err(), "only peer and requester are storable");
     assert!(bad_requester.is_err(), "requester mode with quorum 2 can never resolve: CHECK");
     assert_eq!(results, [("second".to_string(),)], "the latest of the duplicate results is kept");
     assert!(bad_status.is_err(), "the status CHECK rejects the old Debug form");

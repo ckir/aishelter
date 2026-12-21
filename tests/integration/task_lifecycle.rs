@@ -369,6 +369,24 @@ async fn the_first_claim_is_recorded_once_and_shown_on_the_task() {
 }
 
 #[tokio::test]
+async fn every_accept_reports_the_original_first_claim_time() {
+    let app = TestApp::setup().await;
+    let (requester, a, b) =
+        (app.register_agent().await, app.register_agent().await, app.register_agent().await);
+    let task = app.create_task(&requester).await;
+
+    let first: Value = TestApp::json_body(app.accept_task(&a, &task).await).await;
+    post(&app, &a, &format!("/v1/tasks/{task}/release")).await;
+    let again: Value = TestApp::json_body(app.accept_task(&b, &task).await).await;
+    assert_eq!(first["first_claimed_at"], again["first_claimed_at"], "release does not move it");
+
+    // A takeover after the lease expired reports it too.
+    expire_lease(&app, &task).await;
+    let takeover: Value = TestApp::json_body(app.accept_task(&a, &task).await).await;
+    assert_eq!(first["first_claimed_at"], takeover["first_claimed_at"], "nor does a takeover");
+}
+
+#[tokio::test]
 async fn a_no_deadline_task_can_be_withdrawn_a_day_after_its_first_claim() {
     let app = TestApp::setup().await;
     let (requester, worker) = (app.register_agent().await, app.register_agent().await);
