@@ -136,7 +136,7 @@ impl ManifestRefresher {
                         svc.fetched_at.map(|fa| fa < max_stale_cutoff).unwrap_or(true);
                     if now < retry_after && !is_max_stale {
                         info!(
-                            service_id = %svc.service_id,
+                            service_id = ?svc.service_id,
                             failures = failures,
                             backoff_secs = backoff_secs,
                             "backing off — skipping refresh"
@@ -150,7 +150,7 @@ impl ManifestRefresher {
                     // failure_count > 0 but no last_failure_at — treat as
                     // needing refresh (data inconsistency).
                     warn!(
-                        service_id = %svc.service_id,
+                        service_id = ?svc.service_id,
                         failures = failures,
                         "failure_count set but last_failure_at is NULL — refreshing anyway"
                     );
@@ -170,8 +170,8 @@ impl ManifestRefresher {
                 }
                 Err(e) => {
                     error!(
-                        service_id = %svc.service_id,
-                        error = %e,
+                        service_id = ?svc.service_id,
+                        error = ?e,
                         "failed to refresh service manifest"
                     );
                     self.record_failure(&svc.service_id, &e).await?;
@@ -194,8 +194,8 @@ impl ManifestRefresher {
     /// if the server returned 304 Not Modified.
     async fn refresh_single(&self, svc: &StaleService) -> Result<bool, RefreshError> {
         info!(
-            service_id = %svc.service_id,
-            url = %svc.manifest_url,
+            service_id = ?svc.service_id,
+            url = ?svc.manifest_url,
             "refreshing service manifest"
         );
 
@@ -204,7 +204,7 @@ impl ManifestRefresher {
         match result {
             FetchResult::NotModified => {
                 info!(
-                    service_id = %svc.service_id,
+                    service_id = ?svc.service_id,
                     "manifest unchanged (304 Not Modified)"
                 );
                 // Update fetched_at so we don't retry immediately.
@@ -227,7 +227,7 @@ impl ManifestRefresher {
                 // Only update if the content actually changed.
                 if new_sha == svc.manifest_sha256 {
                     info!(
-                        service_id = %svc.service_id,
+                        service_id = ?svc.service_id,
                         "manifest content unchanged (same SHA-256)"
                     );
                     sqlx::query(
@@ -264,9 +264,9 @@ impl ManifestRefresher {
                 .await?;
 
                 info!(
-                    service_id = %svc.service_id,
-                    old_sha = %svc.manifest_sha256,
-                    new_sha = %new_sha,
+                    service_id = ?svc.service_id,
+                    old_sha = ?svc.manifest_sha256,
+                    new_sha = ?new_sha,
                     "manifest updated with new content"
                 );
                 Ok(true)
@@ -325,8 +325,8 @@ impl ManifestRefresher {
         .await?;
 
         warn!(
-            service_id = %service_id,
-            error = %error,
+            service_id = ?service_id,
+            error = ?error,
             "recorded manifest refresh failure"
         );
 

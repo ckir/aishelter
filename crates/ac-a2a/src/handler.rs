@@ -285,7 +285,9 @@ pub async fn a2a_task(
     let service = TaskService::new(pool);
 
     let verification_method = req.verification_method.unwrap_or_else(|| "peer".to_string());
-    let required_validators = req.required_validators.unwrap_or(2);
+    let required_validators = req
+        .required_validators
+        .unwrap_or_else(|| ac_tasks::service::default_required_validators(&verification_method));
 
     let task_id = service
         .create_task(
@@ -339,7 +341,7 @@ pub async fn a2a_task_result(
         .map_err(A2aError::Acp)?;
 
     Ok(A2aResponse::ok(serde_json::json!({
-        "status": "submitted",
+        "status": ac_types::task::TaskStatus::Submitted.as_str(),
     })))
 }
 

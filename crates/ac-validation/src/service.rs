@@ -5,7 +5,7 @@
 
 use ac_types::error::AcError;
 use ac_types::task::TaskStatus;
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 
 use crate::quorum::QuorumDecision;
 
@@ -13,7 +13,7 @@ use crate::quorum::QuorumDecision;
 #[derive(Debug, serde::Serialize, sqlx::FromRow)]
 pub struct Validation {
     /// Unique validation record ID.
-    pub id: uuid::Uuid,
+    pub id: i64,
     /// The task this validation pertains to.
     pub task_id: String,
     /// The validator agent's ID.
@@ -44,19 +44,18 @@ impl ValidationService {
 
     /// Submit a validation decision for a task.
     ///
-    /// This method:
-    /// 1. Looks up the task's required validator count
-    /// 2. Records the validator's vote (idempotent via `ON CONFLICT DO NOTHING`)
-    /// 3. Counts total approvals and rejections
-    /// 4. Computes the quorum decision
-    /// 5. If quorum is reached, updates the task status
+    /// Runs in one transaction that locks the task row, so concurrent votes
+    /// are counted one at a time and nothing is accepted after quorum:
     ///
-    /// # Arguments
-    ///
-    /// * `task_id` — The task being validated.
-    /// * `validator_agent_id` — The validator's agent ID.
-    /// * `decision` — `"approve"` or `"reject"`.
-    /// * `reasoning` — Optional explanation for the decision.
+    /// 1. `decision` must be `"approve"` or `"reject"` (else 400).
+    /// 2. The task must be `SUBMITTED` or `VERIFYING` (else 409).
+    /// 3. The validator must be eligible: in `requester` mode only the
+    ///    requester, otherwise anyone except the requester and the assignee
+    ///    (else 403).
+    /// 4. The vote is recorded (a repeat by the same validator is a no-op).
+    /// 5. Votes are counted. Below quorum the task becomes `VERIFYING`;
+    ///    at quorum it becomes `VERIFIED`, `REJECTED` or `DISPUTED`, all
+    ///    terminal.
     ///
     /// # Returns
     ///
@@ -68,18 +67,54 @@ impl ValidationService {
         decision: &str,
         reasoning: Option<&str>,
     ) -> Result<QuorumDecision, AcError> {
-        // Look up the required validator count for this task.
-        let required_validators: i32 =
-            sqlx::query_scalar("SELECT required_validators FROM tasks WHERE task_id = $1")
-                .bind(task_id)
-                .fetch_one(&self.pool)
-                .await
-                .map_err(|e| match e {
-                    sqlx::Error::RowNotFound => AcError::TaskNotFound(task_id.to_string()),
-                    _ => AcError::Database(e.to_string()),
-                })?;
+        if decision != "approve" && decision != "reject" {
+            return Err(AcError::InvalidRequest(format!(
+                "decision must be \"approve\" or \"reject\", got {decision:?}"
+            )));
+        }
+        let db = |e: sqlx::Error| AcError::Database(e.to_string());
+        let mut tx = self.pool.begin().await.map_err(db)?;
 
-        // Record the validator's vote (idempotent).
+        let row = sqlx::query(
+            "SELECT status, requester_agent_id, assigned_agent_id, verification_method,
+                    required_validators
+             FROM tasks WHERE task_id = $1 FOR UPDATE",
+        )
+        .bind(task_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?
+        .ok_or_else(|| AcError::TaskNotFound(task_id.to_string()))?;
+        let status: String = row.get("status");
+        let requester: String = row.get("requester_agent_id");
+        let assignee: Option<String> = row.get("assigned_agent_id");
+        let method: String = row.get("verification_method");
+        let required_validators: i32 = row.get("required_validators");
+
+        let status: TaskStatus = status
+            .parse()
+            .map_err(|_| AcError::Internal(format!("invalid task status: {status}")))?;
+        if !matches!(status, TaskStatus::Submitted | TaskStatus::Verifying) {
+            return Err(AcError::InvalidTaskTransition {
+                from: status.to_string(),
+                to: TaskStatus::Verifying.to_string(),
+            });
+        }
+
+        if method == "requester" {
+            if validator_agent_id != requester {
+                return Err(AcError::Forbidden(
+                    "only the requester may validate this task".to_string(),
+                ));
+            }
+        } else if validator_agent_id == requester || assignee.as_deref() == Some(validator_agent_id)
+        {
+            return Err(AcError::Forbidden(
+                "the requester and the assignee cannot validate their own task".to_string(),
+            ));
+        }
+
+        // Record the validator's vote (idempotent: the first vote stands).
         sqlx::query(
             "INSERT INTO validations (task_id, validator_agent_id, decision, reasoning)
              VALUES ($1, $2, $3, $4)
@@ -89,53 +124,37 @@ impl ValidationService {
         .bind(validator_agent_id)
         .bind(decision)
         .bind(reasoning)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
-        .map_err(|e| AcError::Database(e.to_string()))?;
+        .map_err(db)?;
 
-        // Count current approvals.
-        let approvals: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM validations WHERE task_id = $1 AND decision = 'approve'",
+        let (approvals, rejections): (i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*) FILTER (WHERE decision = 'approve'),
+                    COUNT(*) FILTER (WHERE decision = 'reject')
+             FROM validations WHERE task_id = $1",
         )
         .bind(task_id)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await
-        .map_err(|e| AcError::Database(e.to_string()))?;
+        .map_err(db)?;
 
-        // Count current rejections.
-        let rejections: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM validations WHERE task_id = $1 AND decision = 'reject'",
-        )
-        .bind(task_id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(|e| AcError::Database(e.to_string()))?;
-
-        // Build the quorum result and compute the decision.
         let quorum = crate::quorum::QuorumResult {
             approved: approvals as usize,
             rejected: rejections as usize,
             required: required_validators as usize,
         };
-
         let decision_result = quorum.decision();
+        let new_status = quorum.next_status();
 
-        // If quorum is reached, update the task status.
-        if !matches!(decision_result, QuorumDecision::Pending) {
-            let new_status = quorum.next_status();
-            let status_str = match new_status {
-                TaskStatus::Verified => "VERIFIED",
-                TaskStatus::Rejected => "REJECTED",
-                TaskStatus::Disputed => "DISPUTED",
-                _ => "VERIFYING",
-            };
+        if new_status != status {
             sqlx::query("UPDATE tasks SET status = $1, updated_at = NOW() WHERE task_id = $2")
-                .bind(status_str)
+                .bind(new_status.as_str())
                 .bind(task_id)
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await
-                .map_err(|e| AcError::Database(e.to_string()))?;
+                .map_err(db)?;
         }
+        tx.commit().await.map_err(db)?;
 
         Ok(decision_result)
     }

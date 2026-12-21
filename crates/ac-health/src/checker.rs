@@ -127,7 +127,7 @@ async fn probe_service(url: &str) -> Result<ServiceHealth, HealthError> {
         parsed.host_str().ok_or_else(|| HealthError::InvalidUrl("URL has no host".to_string()))?;
 
     if is_private_or_loopback(host) {
-        warn!(url = %url, host = %host, "blocking SSRF probe — host is private/loopback/metadata");
+        warn!(url = ?url, host = ?host, "blocking SSRF probe — host is private/loopback/metadata");
         return Err(HealthError::SsrfBlocked(url.to_string()));
     }
 
@@ -141,8 +141,8 @@ async fn probe_service(url: &str) -> Result<ServiceHealth, HealthError> {
         ServiceHealth::classify(latency_ms).to_string()
     } else {
         warn!(
-            url = %url,
-            status = %response.status(),
+            url = ?url,
+            status = ?response.status(),
             "service returned non-2xx status"
         );
         "offline".to_string()
@@ -186,7 +186,7 @@ impl HealthChecker {
         service_id: &str,
         manifest_url: &str,
     ) -> Result<ServiceHealth, HealthError> {
-        info!(service_id = %service_id, url = %manifest_url, "checking service health");
+        info!(service_id = ?service_id, url = ?manifest_url, "checking service health");
         let mut health = probe_service(manifest_url).await?;
         health.service_id = service_id.to_string();
         Ok(health)
@@ -220,8 +220,8 @@ impl HealthChecker {
             match self.check_service(&ep.service_id, &ep.manifest_url).await {
                 Ok(health) => {
                     info!(
-                        service_id = %ep.service_id,
-                        status = %health.status,
+                        service_id = ?ep.service_id,
+                        status = ?health.status,
                         latency_ms = ?health.latency_ms,
                         "service health check complete"
                     );
@@ -249,8 +249,8 @@ impl HealthChecker {
                 }
                 Err(HealthError::SsrfBlocked(_)) => {
                     warn!(
-                        service_id = %ep.service_id,
-                        url = %ep.manifest_url,
+                        service_id = ?ep.service_id,
+                        url = ?ep.manifest_url,
                         "blocking SSRF probe for service"
                     );
 
@@ -279,9 +279,9 @@ impl HealthChecker {
                 }
                 Err(e) => {
                     error!(
-                        service_id = %ep.service_id,
-                        url = %ep.manifest_url,
-                        error = %e,
+                        service_id = ?ep.service_id,
+                        url = ?ep.manifest_url,
+                        error = ?e,
                         "service health check failed"
                     );
 

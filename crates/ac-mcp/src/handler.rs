@@ -310,7 +310,9 @@ async fn call_create_task(
         .map(|dt| dt.with_timezone(&chrono::Utc));
 
     let verification_method = args.verification_method.unwrap_or_else(|| "peer".to_string());
-    let required_validators = args.required_validators.unwrap_or(2);
+    let required_validators = args
+        .required_validators
+        .unwrap_or_else(|| ac_tasks::service::default_required_validators(&verification_method));
 
     let db_pool = pool.load();
     let service = TaskService::new(db_pool);
@@ -349,7 +351,7 @@ async fn call_submit_result(
     service.submit_result(&args.task_id, &args.agent_id, args.result, &args.output_hash).await?;
 
     Ok(serde_json::json!({
-        "status": "submitted",
+        "status": ac_types::task::TaskStatus::Submitted.as_str(),
     }))
 }
 

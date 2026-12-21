@@ -180,6 +180,7 @@ async fn spec_documents_request_signing_on_protected_operations_only() {
         ("/v1/agents/{id}/card", "put"),
         ("/v1/tasks", "post"),
         ("/v1/tasks/{id}/accept", "post"),
+        ("/v1/tasks/{id}/release", "post"),
         ("/v1/tasks/{id}/reject", "post"),
         ("/v1/tasks/{id}/result", "post"),
         ("/v1/validations/{task_id}/validate", "post"),
@@ -195,5 +196,59 @@ async fn spec_documents_request_signing_on_protected_operations_only() {
         ("/v1/agents/{id}/reputation", "get"),
     ] {
         assert!(!secured(path, method), "{method} {path} is public");
+    }
+}
+
+/// The documented status codes match what the lifecycle routes really return:
+/// a role violation is 403 and a state conflict is 409. A client generated from
+/// the spec must know about both.
+#[tokio::test]
+async fn lifecycle_routes_document_their_conflict_and_role_responses() {
+    let app = TestApp::setup().await;
+    let resp = app.get("/api/openapi.json").await;
+    let spec: serde_json::Value = TestApp::json_body(resp).await;
+
+    let documents = |path: &str, code: &str| -> bool {
+        spec["paths"][path]["post"]["responses"].get(code).is_some()
+    };
+    for path in [
+        "/v1/tasks/{id}/accept",
+        "/v1/tasks/{id}/release",
+        "/v1/tasks/{id}/reject",
+        "/v1/tasks/{id}/result",
+        "/v1/validations/{task_id}/validate",
+    ] {
+        for code in ["403", "404", "409"] {
+            assert!(documents(path, code), "POST {path} must document {code}");
+        }
+    }
+    assert!(documents("/v1/tasks", "400"), "create documents its input validation");
+    assert!(documents("/v1/validations/{task_id}/validate", "400"), "bad decision is 400");
+}
+
+/// The contributions route answers 404 for an unknown agent, so the spec says so.
+#[tokio::test]
+async fn contributions_documents_its_not_found_response() {
+    let app = TestApp::setup().await;
+    let resp = app.get("/api/openapi.json").await;
+    let spec: serde_json::Value = TestApp::json_body(resp).await;
+    let responses = &spec["paths"]["/v1/agents/{id}/contributions"]["get"]["responses"];
+    for code in ["200", "404"] {
+        assert!(
+            responses.get(code).is_some(),
+            "GET contributions must document {code}: {responses}"
+        );
+    }
+}
+
+/// The reputation route answers 404 for an unknown agent, so the spec says so.
+#[tokio::test]
+async fn reputation_documents_its_not_found_response() {
+    let app = TestApp::setup().await;
+    let resp = app.get("/api/openapi.json").await;
+    let spec: serde_json::Value = TestApp::json_body(resp).await;
+    let responses = &spec["paths"]["/v1/agents/{id}/reputation"]["get"]["responses"];
+    for code in ["200", "404"] {
+        assert!(responses.get(code).is_some(), "GET reputation must document {code}: {responses}");
     }
 }

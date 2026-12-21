@@ -55,6 +55,14 @@ pub enum AcError {
         String,
     ),
 
+    /// The action conflicts with the current state of the resource (a lost
+    /// race, a claim that is still held, a task already past this step).
+    #[error("conflict: {0}")]
+    Conflict(
+        /// What state the resource is in.
+        String,
+    ),
+
     /// The requested task ID does not exist.
     #[error("task not found: {0}")]
     TaskNotFound(
@@ -104,12 +112,23 @@ impl axum::response::IntoResponse for AcError {
             AcError::Forbidden(_) => axum::http::StatusCode::FORBIDDEN,
             AcError::InvalidRequest(_) => axum::http::StatusCode::BAD_REQUEST,
             AcError::DuplicateRegistration(_) => axum::http::StatusCode::CONFLICT,
-            AcError::InvalidTaskTransition { .. } => axum::http::StatusCode::BAD_REQUEST,
+            AcError::InvalidTaskTransition { .. } | AcError::Conflict(_) => {
+                axum::http::StatusCode::CONFLICT
+            }
             AcError::InvalidSignature(_) => axum::http::StatusCode::UNAUTHORIZED,
             AcError::InsufficientValidators { .. } => axum::http::StatusCode::BAD_REQUEST,
             _ => axum::http::StatusCode::INTERNAL_SERVER_ERROR,
         };
-        (status, axum::Json(serde_json::json!({ "error": self.to_string() }))).into_response()
+        // A server-side failure (a database error, an internal error) can carry
+        // driver text, SQL, table and constraint names. The client gets a generic
+        // message; the detail goes to the server log.
+        let message = if status == axum::http::StatusCode::INTERNAL_SERVER_ERROR {
+            tracing::error!(error = ?self, "request failed with a server error");
+            "Internal server error".to_string()
+        } else {
+            self.to_string()
+        };
+        (status, axum::Json(serde_json::json!({ "error": message }))).into_response()
     }
 }
 
@@ -125,5 +144,46 @@ mod tests {
     fn invalid_signature_is_unauthorized() {
         let resp = AcError::InvalidSignature("bad".into()).into_response();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// Acting on a task in the wrong state, or losing a claim race, is a
+    /// conflict with the resource's current state (409), not a malformed request.
+    #[test]
+    fn state_conflicts_are_409() {
+        let transition =
+            AcError::InvalidTaskTransition { from: "CREATED".into(), to: "SUBMITTED".into() };
+        assert_eq!(transition.into_response().status(), StatusCode::CONFLICT);
+        assert_eq!(AcError::Conflict("held".into()).into_response().status(), StatusCode::CONFLICT);
+    }
+
+    /// The body text of a response, lower-cased.
+    async fn body_text(resp: axum::response::Response) -> String {
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+        String::from_utf8(bytes.to_vec()).unwrap().to_lowercase()
+    }
+
+    /// A server-side failure never shows its driver or internal text to the
+    /// client: both 500 variants answer a generic message.
+    #[tokio::test]
+    async fn server_errors_answer_a_generic_body() {
+        let secrets = [
+            AcError::Database("relation \"secret_table\" does not exist".into()),
+            AcError::Internal("fetch error: secret_table: connection refused".into()),
+        ];
+        for err in secrets {
+            let resp = err.into_response();
+            assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let text = body_text(resp).await;
+            assert!(!text.contains("secret_table"), "leaked: {text}");
+            assert_eq!(text, r#"{"error":"internal server error"}"#);
+        }
+    }
+
+    /// Client errors keep their explanatory message.
+    #[tokio::test]
+    async fn client_errors_keep_their_message() {
+        let resp = AcError::Conflict("the task is already accepted".into()).into_response();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        assert!(body_text(resp).await.contains("the task is already accepted"));
     }
 }

@@ -1,11 +1,9 @@
 //! Authentication and identity binding for the mutating `/v1/tasks` routes.
 //!
-//! Scope of this slice: a signature is required and the verified caller must
-//! equal the identity named in the body. Role rules (who may accept, reject or
-//! submit) are a later slice. The task lifecycle currently rejects accept,
-//! reject and result on a freshly created task, so tests that need a request to
-//! pass the gate assert only that it is not an auth failure; they must not pin
-//! that lifecycle behaviour.
+//! A signature is required and the verified caller must equal the identity
+//! named in the body. The identity check runs before any state or role check.
+//! Role rules (who may accept, release, withdraw or submit) are pinned in
+//! `task_lifecycle.rs`.
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -72,7 +70,7 @@ async fn task_actions_require_credentials() {
     let app = TestApp::setup().await;
     let owner = app.register_agent().await;
     let id = app.create_task(&owner).await;
-    for action in ["accept", "reject"] {
+    for action in ["accept", "release", "reject"] {
         let resp = app
             .post_json(&format!("/v1/tasks/{id}/{action}"), json!({ "agent_id": owner.id }))
             .await;
@@ -89,9 +87,8 @@ async fn task_actions_cannot_name_another_agent() {
     let attacker = app.register_agent().await;
     let id = app.create_task(&owner).await;
 
-    // The identity check comes before any state check: a CREATED task would
-    // otherwise answer 400 for these.
-    for action in ["accept", "reject"] {
+    // The identity check comes before any state or role check.
+    for action in ["accept", "release", "reject"] {
         let path = format!("/v1/tasks/{id}/{action}");
         let resp =
             app.send_signed(&attacker, "POST", &path, Some(&json!({ "agent_id": owner.id }))).await;
@@ -105,19 +102,27 @@ async fn task_actions_cannot_name_another_agent() {
 #[tokio::test]
 async fn naming_oneself_passes_the_gate_on_every_task_action() {
     let app = TestApp::setup().await;
-    let agent = app.register_agent().await;
-    let id = app.create_task(&agent).await;
-    let cases = [
-        ("accept", json!({ "agent_id": agent.id })),
-        ("reject", json!({ "agent_id": agent.id })),
-        ("result", result_body(&agent.id)),
+    let requester = app.register_agent().await;
+    let worker = app.register_agent().await;
+    let id = app.create_task(&requester).await;
+    // Each action is sent by an agent that holds the right role at that point,
+    // so a 200 shows the request cleared the signature and identity gate.
+    let steps: [(&crate::harness::TestAgent, &str, Value); 4] = [
+        (&worker, "accept", json!({ "agent_id": worker.id })),
+        (&worker, "release", json!({ "agent_id": worker.id })),
+        (&worker, "accept", json!({ "agent_id": worker.id })),
+        (&worker, "result", result_body(&worker.id)),
     ];
-    for (action, body) in cases {
+    for (agent, action, body) in steps {
         let path = format!("/v1/tasks/{id}/{action}");
-        let status = TestApp::status(&app.send_signed(&agent, "POST", &path, Some(&body)).await);
-        assert_ne!(status, StatusCode::UNAUTHORIZED, "{action}");
-        assert_ne!(status, StatusCode::FORBIDDEN, "{action}");
+        let status = TestApp::status(&app.send_signed(agent, "POST", &path, Some(&body)).await);
+        assert_eq!(status, StatusCode::OK, "{action}");
     }
+    let id = app.create_task(&requester).await;
+    let path = format!("/v1/tasks/{id}/reject");
+    let body = json!({ "agent_id": requester.id });
+    let status = TestApp::status(&app.send_signed(&requester, "POST", &path, Some(&body)).await);
+    assert_eq!(status, StatusCode::OK, "reject");
 }
 
 #[tokio::test]

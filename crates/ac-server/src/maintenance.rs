@@ -45,7 +45,7 @@ pub fn spawn_purge_task(pool: SharedPool, interval: Duration) -> tokio::task::Jo
             match purge_expired(&pool).await {
                 Ok(p) if p != Purged::default() => info!(?p, "purged expired rows"),
                 Ok(_) => {}
-                Err(e) => error!(error = %e, "purge of expired rows failed"),
+                Err(e) => error!(error = ?e, "purge of expired rows failed"),
             }
         }
     })

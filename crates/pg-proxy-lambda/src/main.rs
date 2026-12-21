@@ -103,7 +103,7 @@ async fn handle_query(payload: &Value, state: &AppState) -> Result<Value, Error>
         Err(e) => return Ok(json!({"error": format!("Invalid JSON: {}", e)})),
     };
 
-    info!("Executing query: {}", query_req.sql);
+    info!(sql = ?query_req.sql, "executing query");
 
     let pool = match state.get_pool().await {
         Ok(p) => p,

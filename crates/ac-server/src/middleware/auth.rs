@@ -186,19 +186,19 @@ pub async fn authenticate(
             .fetch_optional(&pg)
             .await
             .map_err(|e| {
-                error!(error = %e, "auth: agent lookup failed");
+                error!(error = ?e, "auth: agent lookup failed");
                 AuthError::Unavailable
             })?;
     let Some((public_key_hex, status)) = row else {
-        warn!(agent_id = %agent_id, "auth: unknown agent");
+        warn!(agent_id = ?agent_id, "auth: unknown agent");
         return Err(AuthError::Rejected);
     };
     if !ACTIVE_STATUSES.contains(&status.as_str()) {
-        warn!(agent_id = %agent_id, status = %status, "auth: agent not active");
+        warn!(agent_id = ?agent_id, status = ?status, "auth: agent not active");
         return Err(AuthError::Rejected);
     }
     let Ok(public_key) = public_key_from_hex(&public_key_hex) else {
-        warn!(agent_id = %agent_id, "auth: stored public key is not a valid Ed25519 key");
+        warn!(agent_id = ?agent_id, "auth: stored public key is not a valid Ed25519 key");
         return Err(AuthError::Rejected);
     };
 
@@ -213,7 +213,7 @@ pub async fn authenticate(
         signature,
     };
     if signed.verify(&public_key).is_err() {
-        warn!(agent_id = %agent_id, "auth: signature verification failed");
+        warn!(agent_id = ?agent_id, "auth: signature verification failed");
         return Err(AuthError::Rejected);
     }
 
@@ -222,11 +222,11 @@ pub async fn authenticate(
         .check_and_consume(&agent_id, &nonce, NONCE_TTL_SECS)
         .await
         .map_err(|e| {
-            error!(error = %e, "auth: nonce store failed");
+            error!(error = ?e, "auth: nonce store failed");
             AuthError::Unavailable
         })?;
     if !fresh {
-        warn!(agent_id = %agent_id, "auth: nonce replay rejected");
+        warn!(agent_id = ?agent_id, "auth: nonce replay rejected");
         return Err(AuthError::Malformed("nonce already used".to_string()));
     }
 

@@ -122,7 +122,7 @@ pub async fn enforce_idempotency(
     let cached = match cached {
         Ok(row) => row,
         Err(e) => {
-            warn!(error = %e, "failed to check idempotency cache");
+            warn!(error = ?e, "failed to check idempotency cache");
             return reject(StatusCode::SERVICE_UNAVAILABLE, "idempotency store unavailable");
         }
     };
@@ -135,7 +135,7 @@ pub async fn enforce_idempotency(
                 "Idempotency-Key was already used with a different request body",
             );
         }
-        info!(idempotency_key = %idempotency_key, "returning cached idempotent response");
+        info!(idempotency_key = ?idempotency_key, "returning cached idempotent response");
         let status_code: i32 = row.try_get("response_status").unwrap_or(200);
         let status = u16::try_from(status_code)
             .ok()
@@ -190,7 +190,7 @@ pub async fn enforce_idempotency(
     .execute(&pool)
     .await;
     if let Err(e) = stored {
-        warn!(error = %e, "failed to store idempotent response");
+        warn!(error = ?e, "failed to store idempotent response");
     }
 
     let mut new_resp = Response::from_parts(parts, Body::from(body_bytes));

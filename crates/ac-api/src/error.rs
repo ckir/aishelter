@@ -21,7 +21,8 @@ use serde_json::json;
 /// | [`MessageNotFound`]          | 404          |
 /// | [`Forbidden`]                | 403          |
 /// | [`InvalidRequest`]           | 400          |
-/// | [`InvalidTaskTransition`]    | 400          |
+/// | [`InvalidTaskTransition`]    | 409          |
+/// | [`Conflict`]                 | 409          |
 /// | [`InsufficientValidators`]   | 400          |
 /// | [`Database`]                 | 500          |
 /// | [`Internal`]                 | 500          |
@@ -36,6 +37,7 @@ use serde_json::json;
 /// [`Forbidden`]: AcError::Forbidden
 /// [`InvalidRequest`]: AcError::InvalidRequest
 /// [`InvalidTaskTransition`]: AcError::InvalidTaskTransition
+/// [`Conflict`]: AcError::Conflict
 /// [`InsufficientValidators`]: AcError::InsufficientValidators
 /// [`Database`]: AcError::Database
 /// [`Internal`]: AcError::Internal
@@ -49,7 +51,8 @@ pub fn app_error_to_response(err: AcError) -> Response {
         AcError::MessageNotFound(_) => (StatusCode::NOT_FOUND, err.to_string()),
         AcError::Forbidden(_) => (StatusCode::FORBIDDEN, err.to_string()),
         AcError::InvalidRequest(_) => (StatusCode::BAD_REQUEST, err.to_string()),
-        AcError::InvalidTaskTransition { .. } => (StatusCode::BAD_REQUEST, err.to_string()),
+        AcError::InvalidTaskTransition { .. } => (StatusCode::CONFLICT, err.to_string()),
+        AcError::Conflict(_) => (StatusCode::CONFLICT, err.to_string()),
         AcError::InsufficientValidators { .. } => (StatusCode::BAD_REQUEST, err.to_string()),
         AcError::Database(_) => {
             // Hide internal database details from the client.

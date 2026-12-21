@@ -184,6 +184,78 @@ impl TestApp {
         json["task_id"].as_str().expect("task_id").to_string()
     }
 
+    /// `POST /v1/tasks/{task}/accept` as `agent` (claims the task).
+    pub async fn accept_task(&self, agent: &TestAgent, task: &str) -> Response<Body> {
+        let body = serde_json::json!({ "agent_id": agent.id });
+        self.send_signed(agent, "POST", &format!("/v1/tasks/{task}/accept"), Some(&body)).await
+    }
+
+    /// `POST /v1/tasks/{task}/result` as `agent` with a fixed result payload.
+    pub async fn submit_result(&self, agent: &TestAgent, task: &str) -> Response<Body> {
+        let body = serde_json::json!({
+            "agent_id": agent.id,
+            "result": { "answer": 42 },
+            "output_hash": "abc123"
+        });
+        self.send_signed(agent, "POST", &format!("/v1/tasks/{task}/result"), Some(&body)).await
+    }
+
+    /// Create a task for `requester` with the given quorum and verification
+    /// method, returning its id.
+    ///
+    /// # Panics
+    ///
+    /// Panics if creation does not return 200.
+    pub async fn create_task_with(
+        &self,
+        requester: &TestAgent,
+        method: &str,
+        required_validators: i64,
+    ) -> String {
+        let body = serde_json::json!({
+            "requester": requester.id,
+            "capability": "research",
+            "description": "test task",
+            "input": {},
+            "verification_method": method,
+            "required_validators": required_validators
+        });
+        let resp = self.send_signed(requester, "POST", "/v1/tasks", Some(&body)).await;
+        assert_eq!(resp.status(), StatusCode::OK, "create_task_with helper");
+        let json: serde_json::Value = Self::json_body(resp).await;
+        json["task_id"].as_str().expect("task_id").to_string()
+    }
+
+    /// Create a task for `requester` (peer verification, quorum `quorum`),
+    /// have `worker` accept it and submit a result, and return the task id.
+    /// The task is left in `SUBMITTED`, ready for validators.
+    ///
+    /// # Panics
+    ///
+    /// Panics if any step does not return 200.
+    pub async fn submitted_task(
+        &self,
+        requester: &TestAgent,
+        worker: &TestAgent,
+        quorum: i64,
+    ) -> String {
+        let task = self.create_task_with(requester, "peer", quorum).await;
+        let resp = self.accept_task(worker, &task).await;
+        assert_eq!(resp.status(), StatusCode::OK, "submitted_task: accept");
+        let resp = self.submit_result(worker, &task).await;
+        assert_eq!(resp.status(), StatusCode::OK, "submitted_task: result");
+        task
+    }
+
+    /// Current `status` column of a task.
+    pub async fn task_status(&self, task: &str) -> String {
+        sqlx::query_scalar("SELECT status FROM tasks WHERE task_id = $1")
+            .bind(task)
+            .fetch_one(&self.pool)
+            .await
+            .expect("task row")
+    }
+
     /// Register a fresh agent through the public endpoint and return it.
     ///
     /// # Panics

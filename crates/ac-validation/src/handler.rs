@@ -68,10 +68,11 @@ pub struct ValidateResponse {
     responses(
         (status = 200, description = "Quorum decision", body = ValidateResponse,
          example = json!({"decision": "verified"})),
-        (status = 400, description = "Invalid request"),
+        (status = 400, description = "decision is not \"approve\" or \"reject\""),
         (status = 401, description = "Missing or invalid request signature"),
-        (status = 403, description = "validator_id is not the authenticated agent"),
+        (status = 403, description = "validator_id is not the authenticated agent, or is not eligible (the requester and assignee in peer mode; anyone but the requester in requester mode)"),
         (status = 404, description = "Task not found"),
+        (status = 409, description = "The task has no submitted result yet, or is already VERIFIED, REJECTED or DISPUTED"),
     ),
 )]
 pub async fn validate_task(
