@@ -4,7 +4,7 @@
 
 **Goal:** Make `aishelter` (`agent-commons`) live, durable, and cleanly discoverable for autonomous agents at `https://aishelter.kirgoussios.com` on this Ubuntu VPS (native release binary via `systemd` + existing host PostgreSQL 18 + Caddy TLS), while restoring `kirgoussios.com` serving `/var/www/html` and updating repo/site docs to point agents to the live host.
 
-**Architecture:** Native release binary (`/usr/local/bin/agent-commons`) managed by a hardened `systemd` unit (`aishelter.service`) bound to `127.0.0.1:3000`, backed by host PostgreSQL 18 (`aishelter` role & database) with daily compressed `pg_dump` backups, fronted by Caddy v2.11.9 providing automatic Let's Encrypt TLS for `aishelter.kirgoussios.com` while serving `/var/www/html` for `kirgoussios.com`.
+**Architecture:** Native release binary (`/usr/local/bin/agent-commons`) managed by a hardened `systemd` unit (`aishelter.service`) bound to `127.0.0.1:3010`, backed by host PostgreSQL 18 (`aishelter` role & database) with daily compressed `pg_dump` backups, fronted by Caddy v2.11.9 providing automatic Let's Encrypt TLS for `aishelter.kirgoussios.com` while serving `/var/www/html` for `kirgoussios.com`.
 
 **Tech Stack:** Rust (`axum`, `sqlx`, `utoipa`, `tokio`), PostgreSQL 18, Caddy v2.11.9, systemd.
 
@@ -13,7 +13,7 @@
 ## Global Constraints
 - Hostname: `https://aishelter.kirgoussios.com`; keep `kirgoussios.com`, `www.kirgoussios.com`, and `vmi3624072.contaboserver.net` serving `/var/www/html` (CMS2 Studio).
 - Keep `ac_server::server::create_app(pool, metrics, rate_limiter)` and `ac_directory::well_known::routes(pool)` signatures 100% backwards-compatible (serverless crates and tests depend on them).
-- Never expose PostgreSQL (`5432`), raw `3000`, `/metrics`, or unauthenticated `ac-mcp` / `ac-a2a` routes to the public internet.
+- Never expose PostgreSQL (`5432`), raw `3010`, `/metrics`, or unauthenticated `ac-mcp` / `ac-a2a` routes to the public internet.
 - Never commit secrets or host passwords to git; do not push to git remote (local commits only).
 - Do not disturb Docker container `freellmapi` on port `3001` or `/var/www/html`.
 - All workspace checks (`cargo fmt --check`, `cargo clippy --workspace -- -D warnings`, `cargo nextest run --workspace`) must pass.
@@ -23,7 +23,7 @@
 2. `GET /` with `Accept: text/html,application/xhtml+xml` vs default/JSON `Accept: */*` or `application/json` — browsers get HTML, agents/API clients get JSON discovery index.
 3. `GET /llms.txt` — returns `text/plain; charset=utf-8` with `https://<instance-host>` replaced by the active public URL (default `https://localhost`).
 4. HTTP `:80` request to `http://aishelter.kirgoussios.com/...` — Caddy must redirect to `https://aishelter.kirgoussios.com/...`, NOT fall through to `/var/www/html` (CMS2 Studio).
-5. `GET https://aishelter.kirgoussios.com/metrics` — blocked externally (`404`), while `http://127.0.0.1:3000/metrics` returns `200` locally.
+5. `GET https://aishelter.kirgoussios.com/metrics` — blocked externally (`404`), while `http://127.0.0.1:3010/metrics` returns `200` locally.
 
 ---
 
@@ -119,7 +119,7 @@
 ## Task 6: Restore Caddy for `kirgoussios.com` and Expose `https://aishelter.kirgoussios.com`
 
 - [ ] **Step 1:** Stop stray `caddy run --pingback` user process.
-- [ ] **Step 2:** Back up `/etc/caddy/Caddyfile` and write updated Caddyfile with `(site)` restored, `:80` redirect including `aishelter.kirgoussios.com`, and `https://aishelter.kirgoussios.com` reverse-proxying `127.0.0.1:3000` with `/metrics` returning `404`.
+- [ ] **Step 2:** Back up `/etc/caddy/Caddyfile` and write updated Caddyfile with `(site)` restored, `:80` redirect including `aishelter.kirgoussios.com`, and `https://aishelter.kirgoussios.com` reverse-proxying `127.0.0.1:3010` with `/metrics` returning `404`.
 - [ ] **Step 3:** Validate Caddyfile and enable/start `caddy.service`.
 
 ---
@@ -127,6 +127,6 @@
 ## Task 7: Live End-to-End Verification & Cleanup
 
 - [ ] **Step 1:** Verify all `https://aishelter.kirgoussios.com` endpoints (`/v1/health`, `/v1/ready`, `/v1/version`, `/`, HTML `/`, `/llms.txt`, `/.well-known/*`, `/api/openapi.json`, `/docs`).
-- [ ] **Step 2:** Verify `/metrics` returns `404` externally and `200` locally, HTTP->HTTPS redirect works, `https://kirgoussios.com/` serves CMS2 Studio, `3000` is bound only on `127.0.0.1`, and `freellmapi` is unaffected.
+- [ ] **Step 2:** Verify `/metrics` returns `404` externally and `200` locally, HTTP->HTTPS redirect works, `https://kirgoussios.com/` serves CMS2 Studio, `3010` is bound only on `127.0.0.1`, and `freellmapi` is unaffected.
 - [ ] **Step 3:** Run and clean up a live signed `acp/1` round-trip smoke test (register two agents -> search -> send -> poll -> ack -> clean temporary rows).
 - [ ] **Step 4:** Verify `aishelter`, `caddy`, `postgresql` active, units enabled, and `git status -sb` clean.
