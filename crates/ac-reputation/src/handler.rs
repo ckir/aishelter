@@ -1,6 +1,5 @@
 use crate::service::ReputationService;
 use ac_db::pool::SharedPool;
-use ac_types::error::AcError;
 use axum::{
     Router,
     extract::{Path, State},
@@ -59,11 +58,8 @@ pub async fn get_reputation(
 ) -> Result<Json<ReputationResponse>, (StatusCode, String)> {
     let pool = state.pool.load();
     let service = ReputationService::new(pool);
-    let snapshot = service.get_reputation(&agent_id).await.map_err(|e| match e {
-        AcError::AgentNotFound(_) => (StatusCode::NOT_FOUND, e.to_string()),
-        AcError::Database(msg) => (StatusCode::INTERNAL_SERVER_ERROR, msg),
-        other => (StatusCode::INTERNAL_SERVER_ERROR, other.to_string()),
-    })?;
+    let snapshot =
+        service.get_reputation(&agent_id).await.map_err(|e| reputation_error(e, &agent_id))?;
 
     Ok(Json(ReputationResponse {
         agent_id: snapshot.agent_id.0,
@@ -112,6 +108,21 @@ pub async fn get_contributions(
     }))
 }
 
+/// Map a reputation failure to a response. An unknown agent is a 404; any other
+/// failure is a generic 500 (the detail is logged), because driver and SQL text
+/// must never reach a public caller.
+fn reputation_error(e: ac_types::error::AcError, agent_id: &str) -> (StatusCode, String) {
+    match e {
+        ac_types::error::AcError::AgentNotFound(_) => {
+            (StatusCode::NOT_FOUND, format!("agent not found: {agent_id}"))
+        }
+        other => {
+            tracing::error!(error = %other, agent_id = %agent_id, "reputation lookup failed");
+            (StatusCode::INTERNAL_SERVER_ERROR, "internal error".to_string())
+        }
+    }
+}
+
 /// Map a contributions failure to a response. An unknown agent is a 404; any
 /// other failure is a generic 500, because driver and SQL text must never reach
 /// a public caller.
@@ -120,7 +131,10 @@ fn contributions_error(e: ac_types::error::AcError, agent_id: &str) -> (StatusCo
         ac_types::error::AcError::AgentNotFound(_) => {
             (StatusCode::NOT_FOUND, format!("agent not found: {agent_id}"))
         }
-        _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal error".to_string()),
+        other => {
+            tracing::error!(error = %other, agent_id = %agent_id, "contributions lookup failed");
+            (StatusCode::INTERNAL_SERVER_ERROR, "internal error".to_string())
+        }
     }
 }
 
@@ -153,5 +167,27 @@ mod tests {
         let (status, body) = contributions_error(AcError::Database(secret.into()), "agent_x");
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert!(!body.contains("validations") && !body.contains("db-internal"), "{body}");
+    }
+
+    #[test]
+    fn an_unknown_agent_reputation_is_404() {
+        let (status, body) = reputation_error(AcError::AgentNotFound("agent_x".into()), "agent_x");
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(body.contains("agent_x"));
+    }
+
+    /// Driver and SQL text must never reach a public caller of the reputation route.
+    #[test]
+    fn a_reputation_failure_is_a_generic_500_that_leaks_nothing() {
+        for err in [
+            AcError::Database(
+                "relation \"reputation_events\" does not exist at db-internal".into(),
+            ),
+            AcError::Internal("db-internal reputation_events".into()),
+        ] {
+            let (status, body) = reputation_error(err, "agent_x");
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(body, "internal error");
+        }
     }
 }

@@ -38,7 +38,7 @@ impl From<ServiceError> for AcError {
         match err {
             ServiceError::NotFound(msg) => AcError::AgentNotFound(msg),
             ServiceError::InvalidManifest(msg) => {
-                AcError::Database(format!("invalid manifest: {msg}"))
+                AcError::InvalidRequest(format!("invalid manifest: {msg}"))
             }
             ServiceError::FetchError(msg) => AcError::Internal(format!("fetch error: {msg}")),
             ServiceError::Duplicate(msg) => AcError::DuplicateRegistration(msg),
@@ -125,7 +125,7 @@ impl DirectoryService {
         .await
         .map_err(|e| {
             error!(error = %e, service_id = %service_id, "failed to insert service");
-            ServiceError::Duplicate(format!("service {service_id} already registered: {e}"))
+            service_insert_failed(service_id, &e)
         })?
         .ok_or_else(|| {
             ServiceError::Duplicate(format!("service {service_id} already registered"))
@@ -152,7 +152,7 @@ impl DirectoryService {
         .await
         .map_err(|e| {
             error!(error = %e, service_id = %service_id, "database error looking up service");
-            ServiceError::NotFound(format!("service {service_id}: {e}"))
+            service_lookup_failed(service_id, &e)
         })?
         .ok_or_else(|| ServiceError::NotFound(format!("service {service_id}")))?;
 
@@ -286,7 +286,7 @@ impl DirectoryService {
         .await
         .map_err(|e| {
             error!(error = %e, directory_id = %directory_id, "failed to insert directory");
-            ServiceError::Duplicate(format!("directory {directory_id} already registered: {e}"))
+            directory_insert_failed(directory_id, &e)
         })?
         .ok_or_else(|| ServiceError::Duplicate(format!("directory {directory_id} already registered")))?;
 
@@ -318,6 +318,24 @@ impl DirectoryService {
     }
 }
 
+// A failed query must not put the driver's text (SQL, table and constraint
+// names) in a message the client sees: the caller has already logged `_cause`.
+
+/// The error for a failed service insert.
+fn service_insert_failed(service_id: &str, _cause: &sqlx::Error) -> ServiceError {
+    ServiceError::Duplicate(format!("service {service_id} already registered"))
+}
+
+/// The error for a failed service lookup.
+fn service_lookup_failed(service_id: &str, _cause: &sqlx::Error) -> ServiceError {
+    ServiceError::NotFound(format!("service {service_id}"))
+}
+
+/// The error for a failed directory insert.
+fn directory_insert_failed(directory_id: &str, _cause: &sqlx::Error) -> ServiceError {
+    ServiceError::Duplicate(format!("directory {directory_id} already registered"))
+}
+
 /// Extract the `schema_version` field from a JSON string.
 fn extract_schema_version(json: &str) -> Result<String, ServiceError> {
     let value: serde_json::Value =
@@ -327,4 +345,58 @@ fn extract_schema_version(json: &str) -> Result<String, ServiceError> {
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
         .ok_or_else(|| ServiceError::InvalidManifest("missing field: schema_version".to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn secret() -> sqlx::Error {
+        sqlx::Error::Protocol("relation \"secret_table\" does not exist at db-internal".into())
+    }
+
+    fn text(err: ServiceError) -> String {
+        match err {
+            ServiceError::NotFound(m)
+            | ServiceError::Duplicate(m)
+            | ServiceError::InvalidManifest(m)
+            | ServiceError::FetchError(m) => m,
+        }
+    }
+
+    /// A failed query never puts driver text in a client-visible message, and
+    /// each keeps the status it had (404 for a lookup, 409 for an insert).
+    #[test]
+    fn failed_queries_leave_the_driver_text_out_of_client_messages() {
+        let cases = [
+            (service_lookup_failed("svc_1", &secret()), "service svc_1"),
+            (service_insert_failed("svc_1", &secret()), "service svc_1 already registered"),
+            (directory_insert_failed("dir_1", &secret()), "directory dir_1 already registered"),
+        ];
+        for (err, expected) in cases {
+            let status = AcError::from(match &err {
+                ServiceError::NotFound(m) => ServiceError::NotFound(m.clone()),
+                ServiceError::Duplicate(m) => ServiceError::Duplicate(m.clone()),
+                _ => unreachable!(),
+            });
+            let message = text(err);
+            assert_eq!(message, expected);
+            assert!(!message.contains("secret_table") && !message.contains("db-internal"));
+            assert!(matches!(
+                status,
+                AcError::AgentNotFound(_) | AcError::DuplicateRegistration(_)
+            ));
+        }
+    }
+
+    /// A manifest the caller got wrong is the caller's error (400) and keeps
+    /// its explanation; it is not an internal failure.
+    #[test]
+    fn an_invalid_manifest_is_a_client_error_with_its_reason() {
+        let err = AcError::from(ServiceError::InvalidManifest("missing field: name".into()));
+        match err {
+            AcError::InvalidRequest(m) => assert!(m.contains("missing field: name"), "{m}"),
+            other => panic!("expected InvalidRequest, got {other:?}"),
+        }
+    }
 }
