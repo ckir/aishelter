@@ -98,10 +98,13 @@ pub async fn get_contributions(
 ) -> Result<Json<ContributionsResponse>, (StatusCode, String)> {
     let pool = state.pool.load();
     let service = ReputationService::new(pool);
-    let stats = service
-        .get_contributions(&agent_id)
-        .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let stats = service.get_contributions(&agent_id).await.map_err(|e| match e {
+        ac_types::error::AcError::AgentNotFound(_) => {
+            (StatusCode::NOT_FOUND, format!("agent not found: {agent_id}"))
+        }
+        // Do not leak driver or SQL text to a public caller.
+        _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal error".to_string()),
+    })?;
 
     Ok(Json(ContributionsResponse {
         vwu_total: stats.vwu_total,

@@ -105,3 +105,10 @@ async fn accuracy_is_agreement_with_the_final_verdict_not_the_approve_rate() {
     // One vote agrees (approve on VERIFIED), one disagrees (approve on REJECTED).
     assert_eq!(contributions(&app, &v).await, (2, 0.5));
 }
+
+#[tokio::test]
+async fn contributions_of_an_unknown_agent_is_404_not_a_leaked_500() {
+    let app = TestApp::setup().await;
+    let resp = app.get("/v1/agents/agent_does_not_exist/contributions").await;
+    assert_eq!(TestApp::status(&resp), StatusCode::NOT_FOUND);
+}

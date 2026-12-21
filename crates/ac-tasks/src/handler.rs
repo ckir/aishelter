@@ -187,10 +187,11 @@ pub async fn accept_task(
     require_caller(&caller, &req.agent_id, "agent_id")?;
     let pool = pool.load();
     let service = TaskService::new(pool);
-    let lease = service.accept_task(&id, &req.agent_id).await?;
+    let (lease, first_claimed) = service.accept_task(&id, &req.agent_id).await?;
     Ok(Json(serde_json::json!({
         "status": TaskStatus::Accepted.as_str(),
         "lease_expires_at": lease,
+        "first_claimed_at": first_claimed,
     })))
 }
 

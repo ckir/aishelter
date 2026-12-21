@@ -55,6 +55,10 @@ async fn a_fresh_task_can_be_accepted_by_another_agent() {
     let body: Value = TestApp::json_body(resp).await;
     assert_eq!(body["status"], "ACCEPTED");
     assert!(body["lease_expires_at"].is_string(), "the claim reports its lease: {body}");
+    assert!(
+        body["first_claimed_at"].is_string(),
+        "the claim reports when the task was first claimed (the withdrawal clock): {body}"
+    );
 
     let (status, assigned, lease) = row(&app, &task).await;
     assert_eq!(status, "ACCEPTED", "stored in the canonical upper-case form");

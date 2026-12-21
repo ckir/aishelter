@@ -341,7 +341,7 @@ pub async fn a2a_task_result(
         .map_err(A2aError::Acp)?;
 
     Ok(A2aResponse::ok(serde_json::json!({
-        "status": "submitted",
+        "status": ac_types::task::TaskStatus::Submitted.as_str(),
     })))
 }
 

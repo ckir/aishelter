@@ -34,7 +34,8 @@ async fn migration_003_upgrades_legacy_rows() {
            ('t_acc', 'a1', 'c', 'd', '{}', 'peer', 'Accepted', 0),
            ('t_off', 'a1', 'c', 'd', '{}', 'peer', 'OFFERED', 99),
            ('t_run', 'a1', 'c', 'd', '{}', 'peer', 'Running', 2),
-           ('t_clo', 'a1', 'c', 'd', '{}', 'peer', 'Closed', -5);
+           ('t_clo', 'a1', 'c', 'd', '{}', 'peer', 'Closed', -5),
+           ('t_req', 'a1', 'c', 'd', '{}', 'requester', 'Submitted', 2);
          INSERT INTO task_results (task_id, agent_id, result_data, output_hash) VALUES
            ('t_acc', 'a1', '{\"v\":1}', 'first'), ('t_acc', 'a1', '{\"v\":2}', 'second');",
     )
@@ -56,6 +57,15 @@ async fn migration_003_upgrades_legacy_rows() {
             .fetch_all(&pool)
             .await
             .unwrap();
+    let superseded: Vec<(String,)> =
+        sqlx::query_as("SELECT output_hash FROM task_results_superseded WHERE task_id = 't_acc'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let bad_requester =
+        sqlx::query("UPDATE tasks SET verification_method = 'requester', required_validators = 2")
+            .execute(&pool)
+            .await;
     let bad_status = sqlx::query("UPDATE tasks SET status = 'Accepted'").execute(&pool).await;
     let bad_quorum = sqlx::query("UPDATE tasks SET required_validators = 0").execute(&pool).await;
 
@@ -72,10 +82,17 @@ async fn migration_003_upgrades_legacy_rows() {
             ("t_acc", "ACCEPTED", 1),
             ("t_clo", "VERIFIED", 1),
             ("t_off", "CREATED", 10),
+            ("t_req", "SUBMITTED", 1),
             ("t_run", "ACCEPTED", 2),
         ],
-        "statuses normalised and folded, quorum clamped into 1..=10"
+        "statuses normalised and folded, quorum clamped into 1..=10, requester mode forced to 1"
     );
+    assert_eq!(
+        superseded,
+        [("first".to_string(),)],
+        "the superseded duplicate result is archived, not destroyed"
+    );
+    assert!(bad_requester.is_err(), "requester mode with quorum 2 can never resolve: CHECK");
     assert_eq!(results, [("second".to_string(),)], "the latest of the duplicate results is kept");
     assert!(bad_status.is_err(), "the status CHECK rejects the old Debug form");
     assert!(bad_quorum.is_err(), "the quorum CHECK rejects 0");

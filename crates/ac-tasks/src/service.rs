@@ -205,7 +205,8 @@ impl TaskService {
         }))
     }
 
-    /// Claim a task. Returns when the claim's lease expires.
+    /// Claim a task. Returns when the claim's lease expires and when the task
+    /// was first claimed (the start of the no-deadline withdrawal clock).
     ///
     /// Allowed on a `CREATED` task, or on an `ACCEPTED` task whose lease has
     /// expired (a takeover). The requester cannot claim their own task, and a
@@ -214,7 +215,7 @@ impl TaskService {
         &self,
         task_id: &str,
         agent_id: &str,
-    ) -> Result<DateTime<Utc>, AcError> {
+    ) -> Result<(DateTime<Utc>, DateTime<Utc>), AcError> {
         let mut tx = self.pool.begin().await.map_err(db)?;
         let task = Self::lock(&mut tx, task_id).await?;
 
@@ -252,7 +253,7 @@ impl TaskService {
         .await
         .map_err(db)?;
         tx.commit().await.map_err(db)?;
-        Ok(lease)
+        Ok((lease, task.first_claimed.unwrap_or(now)))
     }
 
     /// Give up a claim. Only the assignee may, and only while the task is `ACCEPTED`.
