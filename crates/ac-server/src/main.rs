@@ -11,13 +11,14 @@
 //! | `AC_DATABASE_URL` | PostgreSQL connection string | `postgresql://localhost/aishelter` |
 //! | `AC_HOST` | HTTP bind address | `0.0.0.0` |
 //! | `AC_PORT` | HTTP listen port | `3000` |
+//! | `AC_PUBLIC_URL` | Advertised public base URL | unset (`https://localhost` fallback) |
 //! | `AC_RDS_IAM_AUTH` | Enable RDS IAM auth token refresh | `false` |
 
 use ac_db::pool::SharedPool;
 use ac_metrics::registry::Metrics;
 use ac_server::config::Settings;
 use ac_server::middleware::rate_limit::RateLimiter;
-use ac_server::server::create_app;
+use ac_server::server::create_app_with_public_url;
 use sqlx::postgres::PgPoolOptions;
 
 /// Binary entry point for the Agent Commons server.
@@ -47,22 +48,23 @@ async fn main() -> anyhow::Result<()> {
     let settings = match Settings::new() {
         Ok(s) => s,
         Err(e) => {
-            println!("Settings error: {:?}", e);
+            tracing::warn!("Settings error: {:?}; using defaults", e);
             Settings::default()
         }
     };
-    println!("settings.rds_iam_auth = {}", settings.rds_iam_auth);
+    tracing::info!(
+        rds_iam_auth = settings.rds_iam_auth,
+        public_url = ?settings.public_url,
+        "configuration loaded"
+    );
 
     // Create database connection pool
-    println!("Creating shared pool...");
     let shared_pool = create_pool(&settings).await?;
-    println!("Shared pool created successfully!");
 
     // Run pending database migrations
     let pool = shared_pool.load();
-    println!("Running migrations...");
     sqlx::migrate!("../../migrations").run(&pool).await?;
-    println!("Migrations complete!");
+    tracing::info!("database migrations complete");
     drop(pool);
 
     // Create metrics registry
@@ -79,7 +81,8 @@ async fn main() -> anyhow::Result<()> {
     ac_server::maintenance::spawn_purge_task(shared_pool.clone(), PURGE_INTERVAL);
 
     // Build the application router
-    let app = create_app(shared_pool, metrics, rate_limiter);
+    let app =
+        create_app_with_public_url(shared_pool, metrics, rate_limiter, settings.public_url.clone());
 
     tracing::info!("Agent Commons starting on {}:{}", settings.host, settings.port);
 
@@ -113,9 +116,27 @@ async fn create_pool(settings: &Settings) -> anyhow::Result<SharedPool> {
     Ok(SharedPool::new(pool))
 }
 
-/// Wait for SIGINT (Ctrl+C) and return a future that resolves when received.
+/// Wait for SIGINT (Ctrl+C) or SIGTERM (on Unix) and return when received.
 async fn shutdown_signal() {
-    let ctrl_c = tokio::signal::ctrl_c();
-    ctrl_c.await.expect("failed to install Ctrl+C handler");
+    let ctrl_c = async {
+        tokio::signal::ctrl_c().await.expect("failed to install Ctrl+C handler");
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("failed to install SIGTERM handler")
+            .recv()
+            .await;
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+
     tracing::info!("shutdown signal received, draining connections...");
 }

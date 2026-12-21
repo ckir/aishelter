@@ -1,0 +1,28 @@
+[Unit]
+Description=Agent Commons (aishelter) Control Plane
+After=network-online.target postgresql@18-main.service
+Wants=network-online.target
+Requires=postgresql@18-main.service
+
+[Service]
+Type=simple
+User=aishelter
+Group=aishelter
+EnvironmentFile=/etc/aishelter/aishelter.env
+ExecStart=/usr/local/bin/agent-commons
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
