@@ -18,17 +18,23 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// True for a line that opens a field with the Display sigil: `name = %value`.
+/// True for a line that logs a field with the Display sigil: `name = %value`,
+/// `name=%value`, the shorthand `(%value` / `, %value`, or `field::display(..)`.
+/// A `%` is the sigil when it sits where a field starts (after `=`, `(` or `,`)
+/// and a value follows it; a modulo (`a % b`) and `%=` never match.
 fn has_display_field(line: &str) -> bool {
     let code = line.trim_start();
     if code.starts_with("//") {
         return false;
     }
-    code.match_indices("= %").any(|(at, _)| {
-        let before = code[..at].trim_end();
-        let after = &code[at + 3..];
-        before.chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_')
-            && after.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_')
+    if code.contains("field::display(") {
+        return true;
+    }
+    code.match_indices('%').any(|(at, _)| {
+        let before = code[..at].trim_end().chars().next_back();
+        let after = code[at + 1..].chars().next();
+        matches!(before, Some('=' | '(' | ','))
+            && after.is_some_and(|c| c.is_alphabetic() || matches!(c, '_' | '&' | '('))
     })
 }
 
@@ -55,10 +61,20 @@ fn the_scanner_flags_a_display_field_and_ignores_lookalikes() {
     assert!(has_display_field(r#"    info!(service_id = %service_id, "x");"#));
     assert!(has_display_field("            error = %e,"));
     assert!(has_display_field("    status = %response.status(),"));
+    // The other spellings of the same thing: shorthand, no spaces, a borrow, an
+    // expression, and the explicit `display` wrapper.
+    assert!(has_display_field(r#"    info!(%service_id, "x");"#));
+    assert!(has_display_field(r#"    info!(service_id=%service_id, "x");"#));
+    assert!(has_display_field(r#"    info!(a = ?a, %b, "x");"#));
+    assert!(has_display_field(r#"    info!(service_id = %&service_id, "x");"#));
+    assert!(has_display_field(r#"    info!(service_id = %(a.b()), "x");"#));
+    assert!(has_display_field(r#"    info!(id = tracing::field::display(&id), "x");"#));
     // What it must leave alone: the Debug sigil, a modulo, a comment, a string.
     assert!(!has_display_field(r#"    info!(service_id = ?service_id, "x");"#));
     assert!(!has_display_field("    let r = total % 7;"));
     assert!(!has_display_field("    x %= 7;"));
+    assert!(!has_display_field("    let r = f(a, b % c);"));
+    assert!(!has_display_field(r#"    info!(service_id = ?service_id, %"#));
     assert!(!has_display_field("    // error = %e is wrong here"));
     assert!(!has_display_field(r#"    let s = "100 = %";"#));
 }
