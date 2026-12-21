@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["DEFAULT_PUBLIC_URL"],"fn":["agent_card_handler","agent_directory_handler","agent_service_handler","build_agent_directory","build_agent_service","normalize_base_url","routes","routes_with_base_url"],"struct":["AgentCardResponse","AgentDirectoryResponse","AgentServiceResponse","ApiInfo","RegistrationInfo","SearchInfo","WellKnownState"]};

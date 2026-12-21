@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["LLMS_TXT_TEMPLATE"],"fn":["create_app","create_app_with_public_url","escape_html","health_check","llms_txt_handler","metrics_handler","protect","root_handler","version_check"]};

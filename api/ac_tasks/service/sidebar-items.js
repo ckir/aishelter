@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["DEFAULT_LEASE_HOURS","MAX_VALIDATORS","METHOD_PEER","METHOD_REQUESTER","MIN_VALIDATORS"],"fn":["db","default_required_validators"],"struct":["Locked","TaskService"]};

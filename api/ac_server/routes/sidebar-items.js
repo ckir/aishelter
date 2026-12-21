@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["AGENT_SIGNATURE_DESCRIPTION"],"fn":["openapi","openapi_doc"],"struct":["ApiDoc","SigningScheme"]};

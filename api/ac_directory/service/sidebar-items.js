@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["ServiceError"],"fn":["directory_insert_failed","extract_schema_version","service_insert_failed","service_lookup_failed"],"struct":["DirectoryRow","DirectoryService","ServiceRow"]};
