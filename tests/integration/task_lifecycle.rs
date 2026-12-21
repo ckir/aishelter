@@ -313,6 +313,118 @@ async fn a_task_under_an_active_lease_cannot_be_withdrawn_until_it_expires() {
     assert_eq!(app.task_status(&task).await, "REJECTED");
 }
 
+// --- the withdrawal clock (no-deadline tasks only) ---------------------------
+
+async fn age_first_claim(app: &TestApp, task: &str, hours: i64) {
+    sqlx::query("UPDATE tasks SET first_claimed_at = NOW() - make_interval(hours => $2::int) WHERE task_id = $1")
+        .bind(task)
+        .bind(hours as i32)
+        .execute(app.pool())
+        .await
+        .unwrap();
+}
+
+async fn first_claimed_at(app: &TestApp, task: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    sqlx::query_scalar("SELECT first_claimed_at FROM tasks WHERE task_id = $1")
+        .bind(task)
+        .fetch_one(app.pool())
+        .await
+        .unwrap()
+}
+
+async fn create_with_deadline(app: &TestApp, requester: &crate::harness::TestAgent) -> String {
+    let body = json!({
+        "requester": requester.id, "capability": "x", "description": "d", "input": {},
+        "verification_method": "peer", "required_validators": 2,
+        "deadline": (chrono::Utc::now() + chrono::Duration::days(7)).to_rfc3339()
+    });
+    let resp = app.send_signed(requester, "POST", "/v1/tasks", Some(&body)).await;
+    let created: Value = TestApp::json_body(resp).await;
+    created["task_id"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn the_first_claim_is_recorded_once_and_shown_on_the_task() {
+    let app = TestApp::setup().await;
+    let (requester, worker, other) =
+        (app.register_agent().await, app.register_agent().await, app.register_agent().await);
+    let task = app.create_task(&requester).await;
+
+    let shown: Value = TestApp::json_body(app.get(&format!("/v1/tasks/{task}")).await).await;
+    assert!(shown["data"]["first_claimed_at"].is_null(), "unclaimed: {shown}");
+
+    app.accept_task(&worker, &task).await;
+    let first = first_claimed_at(&app, &task).await.expect("set on the first accept");
+    let shown: Value = TestApp::json_body(app.get(&format!("/v1/tasks/{task}")).await).await;
+    assert!(shown["data"]["first_claimed_at"].is_string(), "claimed: {shown}");
+
+    // A release and a later claim by someone else do not move the clock.
+    post(&app, &worker, &format!("/v1/tasks/{task}/release")).await;
+    app.accept_task(&other, &task).await;
+    assert_eq!(first_claimed_at(&app, &task).await, Some(first));
+}
+
+#[tokio::test]
+async fn a_no_deadline_task_can_be_withdrawn_a_day_after_its_first_claim() {
+    let app = TestApp::setup().await;
+    let (requester, worker) = (app.register_agent().await, app.register_agent().await);
+    let task = app.create_task(&requester).await;
+    app.accept_task(&worker, &task).await;
+    let path = format!("/v1/tasks/{task}/reject");
+
+    age_first_claim(&app, &task, 23).await;
+    assert_eq!(post(&app, &requester, &path).await, StatusCode::CONFLICT, "23h: still protected");
+
+    age_first_claim(&app, &task, 25).await;
+    assert_eq!(post(&app, &requester, &path).await, StatusCode::OK, "25h: lease still active");
+    assert_eq!(app.task_status(&task).await, "REJECTED");
+}
+
+#[tokio::test]
+async fn releasing_and_reclaiming_does_not_reset_the_withdrawal_clock() {
+    let app = TestApp::setup().await;
+    let (requester, worker) = (app.register_agent().await, app.register_agent().await);
+    let task = app.create_task(&requester).await;
+    app.accept_task(&worker, &task).await;
+    age_first_claim(&app, &task, 25).await;
+
+    // The hoarding loop: give the claim back and take it again for a fresh lease.
+    assert_eq!(post(&app, &worker, &format!("/v1/tasks/{task}/release")).await, StatusCode::OK);
+    assert_eq!(TestApp::status(&app.accept_task(&worker, &task).await), StatusCode::OK);
+
+    assert_eq!(post(&app, &requester, &format!("/v1/tasks/{task}/reject")).await, StatusCode::OK);
+    assert_eq!(app.task_status(&task).await, "REJECTED");
+}
+
+#[tokio::test]
+async fn a_task_with_a_deadline_keeps_its_lease_until_the_deadline() {
+    let app = TestApp::setup().await;
+    let (requester, worker) = (app.register_agent().await, app.register_agent().await);
+    let task = create_with_deadline(&app, &requester).await;
+    app.accept_task(&worker, &task).await;
+    age_first_claim(&app, &task, 25).await;
+
+    // 25 hours in, the 7-day lease still protects the worker.
+    assert_eq!(
+        post(&app, &requester, &format!("/v1/tasks/{task}/reject")).await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(app.task_status(&task).await, "ACCEPTED");
+}
+
+#[tokio::test]
+async fn the_withdrawal_clock_stops_once_a_result_is_submitted() {
+    let app = TestApp::setup().await;
+    let (requester, worker) = (app.register_agent().await, app.register_agent().await);
+    let task = app.submitted_task(&requester, &worker, 2).await;
+    age_first_claim(&app, &task, 48).await;
+    assert_eq!(
+        post(&app, &requester, &format!("/v1/tasks/{task}/reject")).await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(app.task_status(&task).await, "SUBMITTED");
+}
+
 // --- result -----------------------------------------------------------------
 
 #[tokio::test]
@@ -367,6 +479,30 @@ async fn a_submitted_result_is_stored_and_shown_on_the_task() {
     assert_eq!(data["result"], json!({ "answer": 42 }));
     assert_eq!(data["output_hash"], "abc123");
     assert_eq!(data["submitted_by"], worker.id.as_str());
+}
+
+#[tokio::test]
+async fn a_result_after_the_task_deadline_is_refused() {
+    let app = TestApp::setup().await;
+    let (requester, worker) = (app.register_agent().await, app.register_agent().await);
+    let task = create_with_deadline(&app, &requester).await;
+    app.accept_task(&worker, &task).await;
+    sqlx::query("UPDATE tasks SET constraints_deadline = NOW() - interval '1 minute', lease_expires_at = NOW() - interval '1 minute' WHERE task_id = $1")
+        .bind(&task)
+        .execute(app.pool())
+        .await
+        .unwrap();
+
+    assert_eq!(TestApp::status(&app.submit_result(&worker, &task).await), StatusCode::CONFLICT);
+    assert_eq!(app.task_status(&task).await, "ACCEPTED");
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM task_results WHERE task_id = $1")
+        .bind(&task)
+        .fetch_one(app.pool())
+        .await
+        .unwrap();
+    assert_eq!(stored, 0, "the late result is not stored");
+    // The deadline has passed, so the requester can withdraw.
+    assert_eq!(post(&app, &requester, &format!("/v1/tasks/{task}/reject")).await, StatusCode::OK);
 }
 
 #[tokio::test]

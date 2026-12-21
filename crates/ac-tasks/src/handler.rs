@@ -238,7 +238,7 @@ pub async fn release_task(
         (status = 401, description = "Missing or invalid request signature"),
         (status = 403, description = "Only the requester may withdraw a task"),
         (status = 404, description = "Task not found"),
-        (status = 409, description = "The task is claimed under an active lease, or already past this step"),
+        (status = 409, description = "The task is claimed under an active lease (a no-deadline task becomes withdrawable 24h after its first claim), or already past this step"),
     ),
 )]
 pub async fn reject_task(
@@ -268,7 +268,7 @@ pub async fn reject_task(
         (status = 401, description = "Missing or invalid request signature"),
         (status = 403, description = "Only the assignee may submit a result"),
         (status = 404, description = "Task not found"),
-        (status = 409, description = "The task is not in the ACCEPTED state"),
+        (status = 409, description = "The task is not in the ACCEPTED state, or its deadline has passed"),
     ),
 )]
 pub async fn submit_result(

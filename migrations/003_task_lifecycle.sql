@@ -16,6 +16,9 @@ UPDATE tasks SET status = 'VERIFIED' WHERE status = 'CLOSED';
 UPDATE tasks SET required_validators = LEAST(10, GREATEST(1, required_validators));
 
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS lease_expires_at TIMESTAMPTZ;
+-- When the task was first claimed. Set once and never reset (release does not
+-- clear it), so a holder cannot extend a no-deadline task by release + accept.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS first_claimed_at TIMESTAMPTZ;
 
 ALTER TABLE tasks DROP CONSTRAINT IF EXISTS tasks_status_check;
 ALTER TABLE tasks ADD CONSTRAINT tasks_status_check CHECK (

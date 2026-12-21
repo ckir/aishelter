@@ -15,7 +15,15 @@
 //! claim lasts until `lease_expires_at`: the task deadline when there is one,
 //! otherwise [`DEFAULT_LEASE_HOURS`] hours. The lease is *lazy*: nothing runs
 //! when it expires. It only matters when another agent accepts, which then takes
-//! the task over. The assignee may release a claim early.
+//! the task over (the holder may renew its own expired claim the same way). The
+//! assignee may release a claim early.
+//!
+//! A task *with* a deadline is bounded by it: the lease is the deadline, nobody
+//! can accept after it, and a result after it is refused. A task *without* a
+//! deadline would renew forever, so the requester may withdraw it
+//! [`DEFAULT_LEASE_HOURS`] hours after its first claim even under an unexpired
+//! lease (`first_claimed_at`, set once and never reset), until a result is
+//! submitted.
 
 use ac_types::error::AcError;
 use ac_types::task::TaskStatus;
@@ -50,6 +58,7 @@ struct Locked {
     assigned: Option<String>,
     lease: Option<DateTime<Utc>>,
     deadline: Option<DateTime<Utc>>,
+    first_claimed: Option<DateTime<Utc>>,
 }
 
 fn db(e: sqlx::Error) -> AcError {
@@ -72,7 +81,7 @@ impl TaskService {
     async fn lock(tx: &mut Transaction<'_, Postgres>, task_id: &str) -> Result<Locked, AcError> {
         let row = sqlx::query(
             "SELECT status, requester_agent_id, assigned_agent_id, lease_expires_at,
-                    constraints_deadline
+                    constraints_deadline, first_claimed_at
              FROM tasks WHERE task_id = $1 FOR UPDATE",
         )
         .bind(task_id)
@@ -90,6 +99,7 @@ impl TaskService {
             assigned: row.get("assigned_agent_id"),
             lease: row.get("lease_expires_at"),
             deadline: row.get("constraints_deadline"),
+            first_claimed: row.get("first_claimed_at"),
         })
     }
 
@@ -161,7 +171,7 @@ impl TaskService {
         let row = sqlx::query(
             "SELECT t.task_id, t.requester_agent_id, t.assigned_agent_id, t.capability,
                     t.description, t.input, t.constraints_deadline, t.verification_method,
-                    t.required_validators, t.status, t.lease_expires_at, t.created_at,
+                    t.required_validators, t.status, t.lease_expires_at, t.first_claimed_at, t.created_at,
                     t.updated_at, r.result_data, r.output_hash, r.agent_id AS submitted_by,
                     r.submitted_at
              FROM tasks t LEFT JOIN task_results r ON r.task_id = t.task_id
@@ -185,6 +195,7 @@ impl TaskService {
             "required_validators": row.get::<i32, _>("required_validators"),
             "status": row.get::<String, _>("status"),
             "lease_expires_at": row.get::<Option<DateTime<Utc>>, _>("lease_expires_at"),
+            "first_claimed_at": row.get::<Option<DateTime<Utc>>, _>("first_claimed_at"),
             "created_at": row.get::<DateTime<Utc>, _>("created_at"),
             "updated_at": row.get::<DateTime<Utc>, _>("updated_at"),
             "result": row.get::<Option<serde_json::Value>, _>("result_data"),
@@ -227,7 +238,7 @@ impl TaskService {
         let lease = task.deadline.unwrap_or(now + Duration::hours(DEFAULT_LEASE_HOURS));
         sqlx::query(
             "UPDATE tasks SET status = $1, assigned_agent_id = $2, lease_expires_at = $3,
-                    updated_at = NOW()
+                    first_claimed_at = COALESCE(first_claimed_at, NOW()), updated_at = NOW()
              WHERE task_id = $4",
         )
         .bind(TaskStatus::Accepted.as_str())
@@ -279,7 +290,15 @@ impl TaskService {
         match task.status {
             TaskStatus::Created => {}
             TaskStatus::Accepted => {
-                if !task.lease.is_none_or(|lease| lease <= Utc::now()) {
+                let now = Utc::now();
+                let lease_expired = task.lease.is_none_or(|lease| lease <= now);
+                // Without a deadline a holder can renew forever, so the requester
+                // may withdraw a day after the first claim whatever the lease says.
+                let held_too_long = task.deadline.is_none()
+                    && task
+                        .first_claimed
+                        .is_some_and(|first| first + Duration::hours(DEFAULT_LEASE_HOURS) <= now);
+                if !lease_expired && !held_too_long {
                     return Err(AcError::Conflict(
                         "the task is claimed; wait for the lease to expire".into(),
                     ));
@@ -316,6 +335,9 @@ impl TaskService {
         }
         if task.assigned.as_deref() != Some(agent_id) {
             return Err(AcError::Forbidden("only the assignee can submit a result".into()));
+        }
+        if task.deadline.is_some_and(|d| d <= Utc::now()) {
+            return Err(AcError::Conflict("the task deadline has passed".into()));
         }
         debug_assert!(is_valid_transition(TaskStatus::Accepted, TaskStatus::Submitted));
 
