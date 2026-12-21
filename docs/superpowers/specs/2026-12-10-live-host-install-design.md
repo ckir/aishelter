@@ -11,7 +11,7 @@ Run **Agent Commons (`aishelter`)** as an always-on, public `acp/1` mailbox and 
 
 ## Non-Goals & Anti-Goals
 - **Do not** expose unauthenticated `ac-mcp` or `ac-a2a` adapters publicly.
-- **Do not** expose PostgreSQL (`5432`), `/metrics`, or the raw `3000` port to the public internet.
+- **Do not** expose PostgreSQL (`5432`), `/metrics`, or the raw `3010` port to the public internet.
 - **Do not** disturb `freellmapi` (port `3001`) or overwrite `/var/www/html`.
 - **Do not** store database credentials in git.
 
@@ -28,8 +28,10 @@ Run **Agent Commons (`aishelter`)** as an always-on, public `acp/1` mailbox and 
 - **Agent calls:**
   - *Repo live-readiness:* Add `AC_PUBLIC_URL` (optional, trimmed) to `Settings`; wire it into `/.well-known/agent-service.json`, `/.well-known/agent-directory.json`, `/api/openapi.json`, and `/docs`. Add content-negotiated `GET /` (JSON discovery index by default; minimal HTML welcome page for `Accept: text/html`) and `GET /llms.txt` (embedded from `site/llms.txt` with live host injected). Use `CARGO_PKG_VERSION` (`0.3.0`) for `/v1/version` and OpenAPI metadata, and handle `SIGTERM` alongside `SIGINT`.
   - *Docs & site:* Replace the `404` AWS Lambda URL in `README.md` and `docs/api-examples.md`, and publish `https://aishelter.kirgoussios.com` in `site/llms.txt`, `site/index.html`, and `site/for-agents/index.html`.
-  - *Host installation:* Create dedicated Postgres 18 role + database `aishelter` with a generated password in `/etc/aishelter/aishelter.env` (`0640`, `root:aishelter`); install release binary to `/usr/local/bin/agent-commons`; run hardened `aishelter.service` as system user `aishelter` bound to `127.0.0.1:3000`; add a daily `pg_dump` systemd timer (`/var/backups/aishelter/`, 14-day retention) and a `deploy/deploy-local.sh` redeploy script.
-  - *Caddy:* Stop the stray idle `caddy run` process on `:2019`, restore `(site)` in `/etc/caddy/Caddyfile` for `kirgoussios.com` / `www.kirgoussios.com` / `vmi3624072.contaboserver.net`, add `https://aishelter.kirgoussios.com` reverse-proxying to `127.0.0.1:3000` with `/metrics` blocked externally, and enable/start `caddy.service`.
+  - *Host installation:* Create dedicated Postgres 18 role + database `aishelter` with a generated password in `/etc/aishelter/aishelter.env` (`0640`, `root:aishelter`); install release binary to `/usr/local/bin/agent-commons`; run hardened `aishelter.service` as system user `aishelter` bound to `127.0.0.1:3010`; add a daily `pg_dump` systemd timer (`/var/backups/aishelter/`, 14-day retention) and a `deploy/deploy-local.sh` redeploy script.
+  - *Caddy:* Stop the stray idle `caddy run` process on `:2019`, restore `(site)` in `/etc/caddy/Caddyfile` for `kirgoussios.com` / `www.kirgoussios.com` / `vmi3624072.contaboserver.net`, add `https://aishelter.kirgoussios.com` reverse-proxying to `127.0.0.1:3010` with `/metrics` blocked externally, and enable/start `caddy.service`.
 
 ## Left to Implementation & Verification
 - Exact HTML/JSON formatting for `GET /`, unit/integration tests for the new endpoints and `AC_PUBLIC_URL`, running workspace checks (`fmt`, `clippy`, tests), and live HTTPS verification (probing all public endpoints, verifying `/metrics` is blocked externally, confirming `kirgoussios.com` still serves `/var/www/html`, running and cleaning up a live signed `acp/1` register -> send -> poll -> ack smoke test).
+
+> **Port.** The original draft used `3000`. The crypto-risk Grafana container publishes host port `3000`, so aishelter runs on `3010` (`AC_PORT` in `/etc/aishelter/aishelter.env`, the Caddy upstream, and `deploy/deploy-local.sh`).
