@@ -26,6 +26,13 @@ Planned work and future enhancements for Agent Commons.
 - [ ] **gRPC transport**: Alternative to REST for high-throughput scenarios
 - [ ] **Formal verification**: Verify task lifecycle state machine
 
+## Known defects
+
+- [ ] **ac-directory has no tables**: `crates/ac-directory/src/service.rs:109,146,271` query `services` and `directories`, which no migration creates, so `GET /v1/services`, `GET /v1/directories` and the POST routes answer 500 (generic body since `a20a523`; seen live 2026-12-21). Needs a migration or a decision to drop the routes.
+- [ ] **ac-directory maps any database failure to a domain status**: `register_service` and `register_directory` answer 409 "already registered" and `get_service` answers 404 when the query itself failed; should be 500 (`crates/ac-directory/src/service.rs:126,153,287`). The driver text leak was removed in `b40f90b`, the status is still wrong. Fix together with the missing tables.
+- [ ] **Duplicate agent_id registration returns 500**: registering an `agent_id` that already exists is not mapped to 409 (`crates/ac-registry/src/service.rs`, `register_handler`); only a duplicate `public_key` is documented as 409. Found 2026-11-22 during slice 2 test isolation, not re-measured since.
+- [ ] **Untyped OpenAPI response bodies**: every `/v1/tasks` route and `GET /v1/validations/{task_id}` declare `body = serde_json::Value` (`crates/ac-tasks/src/handler.rs:108,150`), so `/api/openapi.json` publishes empty response schemas and an agent reading only the spec must guess the `data` wrapper and fields (`lease_expires_at`, `first_claimed_at`, `result`). Needs typed response structs.
+
 ## Completed
 
 - [x] CI pipeline (8 jobs: fmt, typos, clippy, test, build, build-windows, docker, docs)
