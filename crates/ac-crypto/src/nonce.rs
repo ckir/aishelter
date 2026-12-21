@@ -61,7 +61,7 @@ impl NonceStore {
         match result {
             Ok(rows) => Ok(rows.rows_affected() > 0),
             Err(e) => {
-                error!(error = %e, agent_id = %agent_id, nonce = %nonce, "failed to insert nonce");
+                error!(error = ?e, agent_id = ?agent_id, nonce = ?nonce, "failed to insert nonce");
                 Err(e)
             }
         }

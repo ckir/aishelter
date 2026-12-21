@@ -94,7 +94,7 @@ impl DirectoryService {
         manifest_url: &str,
         manifest_json: &str,
     ) -> Result<ServiceRow, ServiceError> {
-        info!(service_id = %service_id, "registering service");
+        info!(service_id = ?service_id, "registering service");
 
         validate_service_manifest(manifest_json).map_err(|e| {
             ServiceError::InvalidManifest(format!("schema validation failed: {e:?}"))
@@ -124,20 +124,20 @@ impl DirectoryService {
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| {
-            error!(error = %e, service_id = %service_id, "failed to insert service");
+            error!(error = ?e, service_id = ?service_id, "failed to insert service");
             service_insert_failed(service_id, &e)
         })?
         .ok_or_else(|| {
             ServiceError::Duplicate(format!("service {service_id} already registered"))
         })?;
 
-        info!(service_id = %service_id, "service registered successfully");
+        info!(service_id = ?service_id, "service registered successfully");
         Ok(row)
     }
 
     /// Get a service manifest by ID.
     pub async fn get_service(&self, service_id: &str) -> Result<ServiceRow, ServiceError> {
-        info!(service_id = %service_id, "looking up service");
+        info!(service_id = ?service_id, "looking up service");
 
         let row = sqlx::query_as::<_, ServiceRow>(
             r#"
@@ -151,7 +151,7 @@ impl DirectoryService {
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| {
-            error!(error = %e, service_id = %service_id, "database error looking up service");
+            error!(error = ?e, service_id = ?service_id, "database error looking up service");
             service_lookup_failed(service_id, &e)
         })?
         .ok_or_else(|| ServiceError::NotFound(format!("service {service_id}")))?;
@@ -161,20 +161,20 @@ impl DirectoryService {
 
     /// Refresh a service manifest by re-fetching from its source URL.
     pub async fn refresh_service(&self, service_id: &str) -> Result<ServiceRow, ServiceError> {
-        info!(service_id = %service_id, "refreshing service manifest");
+        info!(service_id = ?service_id, "refreshing service manifest");
 
         let existing = self.get_service(service_id).await?;
 
         let client = reqwest::Client::new();
         let response = client.get(&existing.manifest_url).send().await.map_err(|e| {
-            error!(error = %e, url = %existing.manifest_url, "failed to fetch manifest");
+            error!(error = ?e, url = ?existing.manifest_url, "failed to fetch manifest");
             ServiceError::FetchError(format!("failed to fetch {}: {e}", existing.manifest_url))
         })?;
 
         if !response.status().is_success() {
             warn!(
-                status = %response.status(),
-                url = %existing.manifest_url,
+                status = ?response.status(),
+                url = ?existing.manifest_url,
                 "manifest fetch returned non-success status"
             );
             return Err(ServiceError::FetchError(format!(
@@ -185,7 +185,7 @@ impl DirectoryService {
         }
 
         let manifest_json = response.text().await.map_err(|e| {
-            error!(error = %e, url = %existing.manifest_url, "failed to read manifest body");
+            error!(error = ?e, url = ?existing.manifest_url, "failed to read manifest body");
             ServiceError::FetchError(format!("failed to read manifest body: {e}"))
         })?;
 
@@ -218,11 +218,11 @@ impl DirectoryService {
         .fetch_one(&self.pool)
         .await
         .map_err(|e| {
-            error!(error = %e, service_id = %service_id, "failed to update service after refresh");
+            error!(error = ?e, service_id = ?service_id, "failed to update service after refresh");
             ServiceError::FetchError(format!("failed to persist refreshed manifest: {e}"))
         })?;
 
-        info!(service_id = %service_id, "service manifest refreshed");
+        info!(service_id = ?service_id, "service manifest refreshed");
         Ok(row)
     }
 
@@ -241,7 +241,7 @@ impl DirectoryService {
         .fetch_all(&self.pool)
         .await
         .map_err(|e| {
-            error!(error = %e, "database error listing services");
+            error!(error = ?e, "database error listing services");
             ServiceError::FetchError(format!("failed to list services: {e}"))
         })?;
 
@@ -256,7 +256,7 @@ impl DirectoryService {
         manifest_url: &str,
         manifest_json: &str,
     ) -> Result<DirectoryRow, ServiceError> {
-        info!(directory_id = %directory_id, "registering directory");
+        info!(directory_id = ?directory_id, "registering directory");
 
         validate_directory_manifest(manifest_json).map_err(|e| {
             ServiceError::InvalidManifest(format!("schema validation failed: {e:?}"))
@@ -285,12 +285,12 @@ impl DirectoryService {
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| {
-            error!(error = %e, directory_id = %directory_id, "failed to insert directory");
+            error!(error = ?e, directory_id = ?directory_id, "failed to insert directory");
             directory_insert_failed(directory_id, &e)
         })?
         .ok_or_else(|| ServiceError::Duplicate(format!("directory {directory_id} already registered")))?;
 
-        info!(directory_id = %directory_id, "directory registered successfully");
+        info!(directory_id = ?directory_id, "directory registered successfully");
         Ok(row)
     }
 
@@ -309,7 +309,7 @@ impl DirectoryService {
         .fetch_all(&self.pool)
         .await
         .map_err(|e| {
-            error!(error = %e, "database error listing directories");
+            error!(error = ?e, "database error listing directories");
             ServiceError::FetchError(format!("failed to list directories: {e}"))
         })?;
 

@@ -12,6 +12,7 @@ mod directory_authz;
 mod discovery;
 mod harness;
 mod idempotency;
+mod log_hygiene;
 mod mailbox;
 mod mailbox_authz;
 mod maintenance;
