@@ -49,6 +49,7 @@ pub struct ContributionsResponse {
     ),
     responses(
         (status = 200, description = "Reputation scores", body = ReputationResponse),
+        (status = 404, description = "Agent not found"),
         (status = 500, description = "Internal error"),
     ),
 )]
@@ -117,7 +118,7 @@ fn reputation_error(e: ac_types::error::AcError, agent_id: &str) -> (StatusCode,
             (StatusCode::NOT_FOUND, format!("agent not found: {agent_id}"))
         }
         other => {
-            tracing::error!(error = %other, agent_id = %agent_id, "reputation lookup failed");
+            tracing::error!(error = ?other, agent_id = ?agent_id, "reputation lookup failed");
             (StatusCode::INTERNAL_SERVER_ERROR, "internal error".to_string())
         }
     }
@@ -132,7 +133,7 @@ fn contributions_error(e: ac_types::error::AcError, agent_id: &str) -> (StatusCo
             (StatusCode::NOT_FOUND, format!("agent not found: {agent_id}"))
         }
         other => {
-            tracing::error!(error = %other, agent_id = %agent_id, "contributions lookup failed");
+            tracing::error!(error = ?other, agent_id = ?agent_id, "contributions lookup failed");
             (StatusCode::INTERNAL_SERVER_ERROR, "internal error".to_string())
         }
     }

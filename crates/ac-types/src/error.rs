@@ -123,7 +123,7 @@ impl axum::response::IntoResponse for AcError {
         // driver text, SQL, table and constraint names. The client gets a generic
         // message; the detail goes to the server log.
         let message = if status == axum::http::StatusCode::INTERNAL_SERVER_ERROR {
-            tracing::error!(error = %self, "request failed with a server error");
+            tracing::error!(error = ?self, "request failed with a server error");
             "Internal server error".to_string()
         } else {
             self.to_string()

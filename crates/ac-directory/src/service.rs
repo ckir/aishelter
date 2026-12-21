@@ -355,37 +355,32 @@ mod tests {
         sqlx::Error::Protocol("relation \"secret_table\" does not exist at db-internal".into())
     }
 
-    fn text(err: ServiceError) -> String {
-        match err {
-            ServiceError::NotFound(m)
-            | ServiceError::Duplicate(m)
-            | ServiceError::InvalidManifest(m)
-            | ServiceError::FetchError(m) => m,
-        }
-    }
-
     /// A failed query never puts driver text in a client-visible message, and
-    /// each keeps the status it had (404 for a lookup, 409 for an insert).
+    /// each keeps the status it had: a lookup is a 404, an insert is a 409.
     #[test]
     fn failed_queries_leave_the_driver_text_out_of_client_messages() {
         let cases = [
-            (service_lookup_failed("svc_1", &secret()), "service svc_1"),
-            (service_insert_failed("svc_1", &secret()), "service svc_1 already registered"),
-            (directory_insert_failed("dir_1", &secret()), "directory dir_1 already registered"),
+            (service_lookup_failed("svc_1", &secret()), "not found", "service svc_1"),
+            (
+                service_insert_failed("svc_1", &secret()),
+                "duplicate",
+                "service svc_1 already registered",
+            ),
+            (
+                directory_insert_failed("dir_1", &secret()),
+                "duplicate",
+                "directory dir_1 already registered",
+            ),
         ];
-        for (err, expected) in cases {
-            let status = AcError::from(match &err {
-                ServiceError::NotFound(m) => ServiceError::NotFound(m.clone()),
-                ServiceError::Duplicate(m) => ServiceError::Duplicate(m.clone()),
-                _ => unreachable!(),
-            });
-            let message = text(err);
-            assert_eq!(message, expected);
+        for (err, expected_kind, expected_message) in cases {
+            let (kind, message) = match AcError::from(err) {
+                AcError::AgentNotFound(m) => ("not found", m),
+                AcError::DuplicateRegistration(m) => ("duplicate", m),
+                other => panic!("unexpected mapping: {other:?}"),
+            };
+            assert_eq!(kind, expected_kind, "{expected_message}");
+            assert_eq!(message, expected_message);
             assert!(!message.contains("secret_table") && !message.contains("db-internal"));
-            assert!(matches!(
-                status,
-                AcError::AgentNotFound(_) | AcError::DuplicateRegistration(_)
-            ));
         }
     }
 

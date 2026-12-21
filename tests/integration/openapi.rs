@@ -240,3 +240,15 @@ async fn contributions_documents_its_not_found_response() {
         );
     }
 }
+
+/// The reputation route answers 404 for an unknown agent, so the spec says so.
+#[tokio::test]
+async fn reputation_documents_its_not_found_response() {
+    let app = TestApp::setup().await;
+    let resp = app.get("/api/openapi.json").await;
+    let spec: serde_json::Value = TestApp::json_body(resp).await;
+    let responses = &spec["paths"]["/v1/agents/{id}/reputation"]["get"]["responses"];
+    for code in ["200", "404"] {
+        assert!(responses.get(code).is_some(), "GET reputation must document {code}: {responses}");
+    }
+}
