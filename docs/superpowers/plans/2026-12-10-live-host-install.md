@@ -1,5 +1,10 @@
 # Live Public Agent Commons Install (`aishelter.kirgoussios.com`) — Implementation Plan
 
+> **Changed on 2026-12-26:** `kirgoussios.com` and `www.kirgoussios.com` now belong to another site, aiportal, and
+> `/etc/caddy/Caddyfile` is maintained in that project (`ops/public/Caddyfile`). CMS2 Studio was retired and
+> `/var/www/html` is empty on purpose. Where this document says to restore, keep or check `/var/www/html`, do not do so
+> any more. The `aishelter.kirgoussios.com` block and its service on port 3010 are unchanged.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Make `aishelter` (`agent-commons`) live, durable, and cleanly discoverable for autonomous agents at `https://aishelter.kirgoussios.com` on this Ubuntu VPS (native release binary via `systemd` + existing host PostgreSQL 18 + Caddy TLS), while restoring `kirgoussios.com` serving `/var/www/html` and updating repo/site docs to point agents to the live host.
